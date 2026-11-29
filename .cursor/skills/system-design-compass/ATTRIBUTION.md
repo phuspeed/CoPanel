@@ -2,10 +2,9 @@
 
 This skill rewrites, in our own words, selected architecture practices from
 **X-Templates** (https://github.com/www-donghanhcungban-org/X-Templates)
-and is inspired by two project-specific design skills (Saleco
-`saleco-system-design` and Isuadien `isuadien-system-design-compass`).
-Those project skills remain independent; this file is a generic compass,
-not a merge of the two products.
+and is inspired by internal project-specific design skills. Those project
+skills remain independent; this file is a generic compass, not a merge of
+those projects.
 
 - X-Templates license: MIT License
 - Copyright: Copyright (c) 2026 www-donghanhcungban-org
@@ -29,7 +28,7 @@ warranty of any kind.
   jitter, at a single layer; bound concurrency.
 - Do not call HTTP, brokers, or similar I/O inside a database transaction.
 - Cache entries need a TTL and an invalidation story; if the cache is down,
-  fall back to the source; do not cache PII or 5xx responses.
+  fall back to the source; do not cache personal data or 5xx responses.
 - Record intent before an irreversible external side effect; a timeout after
   send is an unknown outcome, not a signal to retry blindly.
 - Write trade-offs down; use a short ADR only when the decision is hard to
@@ -45,5 +44,4 @@ warranty of any kind.
 - Mandatory C4 diagrams, hexagonal import fences, or default outbox/saga/2PC.
 - Circuit breakers, service mesh, or cell-based deployment as default MUST
   items for every project.
-- Copying Saleco or Isuadien domain criteria (POS money/stock, GPS/FCM/PII
-  ticket flows) into this generic skill.
+- Copying project-specific domain criteria into this generic skill.

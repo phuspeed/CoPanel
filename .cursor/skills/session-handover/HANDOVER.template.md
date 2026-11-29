@@ -1,6 +1,6 @@
 # HANDOVER — <tên dự án>
 
-Cập nhật: <YYYY-MM-DD HH:mm, múi giờ Asia/Saigon> · Nhánh: <nhánh> · Commit: `<SHA>`
+Cập nhật: <YYYY-MM-DD HH:mm, múi giờ của dự án> · Nhánh: <nhánh> · Commit: `<SHA>`
 
 ## Mục tiêu
 <Một đoạn: đang làm gì, thế nào là xong.>

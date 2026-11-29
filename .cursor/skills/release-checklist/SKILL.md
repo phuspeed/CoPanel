@@ -13,7 +13,7 @@ Dùng trước khi cắt bản, deploy production, phát hành exe/extension, ho
 
 | Thang | Khi nào | Ví dụ |
 |---|---|---|
-| **S** | Công cụ cá nhân, app nhỏ, chưa phục vụ người dùng/dữ liệu thật | PyQt nội bộ, bản thử |
+| **S** | Công cụ cá nhân, app nhỏ, chưa phục vụ người dùng/dữ liệu thật | CLI hoặc công cụ nội bộ, bản thử |
 | **M** | Đã có người dùng thật hoặc dữ liệu thật | Web app trên VPS |
 | **L** | Nhiều dịch vụ, SLA, dữ liệu nhạy cảm, hoặc hệ thống quyền root / control plane | Linux control panel chạy service root |
 

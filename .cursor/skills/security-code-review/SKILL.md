@@ -74,7 +74,7 @@ For each finding include: title; severity; **in-scope flag** (whether it meets t
 
 Rate severity only after reachability:
 
-- **Critical:** unauthenticated RCE, full auth bypass, mass cross-tenant data, control-plane or signing-key theft.
+- **Critical:** unauthenticated RCE, full auth bypass, mass cross-account data, control-plane or signing-key theft.
 - **High:** authenticated RCE, user→admin or user→root, SQLi/SSRF with real data or metadata.
 - **Medium:** constrained variants (admin-only, narrow preconditions) that still matter.
 - Do not fill the report with lows unless they chain into an in-scope issue.

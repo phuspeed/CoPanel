@@ -20,7 +20,7 @@ Also: `alg`, `kid`, `jku`, `x5u`, `jwks`, `role`, `is_admin`, `isAdmin`, `permis
 - Claims not bound: missing or wildcard `iss`/`aud`, no `exp`, username taken from an unverified ID token at an API that should require an access token.
 - Refresh tokens are not rotated or revoked, so a stolen token is durable (usually medium unless you also show how to obtain it — unless the same bug forges it).
 - Route or verb aliases skip the middleware the UI uses (GET vs POST, `/Admin` vs `/admin`, `/api/v2` mounted without the same deps, WebSocket/SSE with no auth).
-- Mass assignment or a self-service update lets the user change `role`, `tenant_id`, or recovery email.
+- Mass assignment or a self-service update lets the user change `role`, an account/org id, or recovery email.
 - Password reset, OTP, or SSO consumes a different assertion than the one it validated (validated-vs-consumed mismatch).
 - Default, empty, or documented demo credentials still work; JWT secret is the repo's example value.
 
@@ -36,4 +36,4 @@ Also: `alg`, `kid`, `jku`, `x5u`, `jwks`, `role`, `is_admin`, `isAdmin`, `permis
 - Verify signatures with a pinned algorithm and a server-side key. Validate `iss`, `aud`, `exp`. Look up keys from a static JWKS, never from `jku` in the token.
 - Enforce authorization in the handler (or a dependency every privileged route actually uses), not only in UI or edge middleware. Recheck identity after SSO/reset transitions.
 - Bind object access to the authenticated principal (see also IDOR notes in this class: horizontal access is in-scope when it yields admin data or a role change).
-- Block mass assignment of role/tenant fields. Rotate secrets that were committed or defaulted. Invalidate sessions on logout and privilege change.
+- Block mass assignment of role or account-scope fields. Rotate secrets that were committed or defaulted. Invalidate sessions on logout and privilege change.

@@ -11,26 +11,34 @@ Use [Archify](https://github.com/tt-a1i/archify) (Node CLI, offline, MIT) to shi
 
 Reply to the user in their language (usually Vietnamese).
 
-## Box setup (once)
+## Setup (once)
+
+Node ≥18. No API key. If `ARCHIFY_BIN` already points at a working CLI, use it. Otherwise:
 
 ```bash
-test -d /workspace/archify-src/archify || git clone --depth 1 https://github.com/tt-a1i/archify.git /workspace/archify-src
-node /workspace/archify-src/archify/bin/archify.mjs doctor
+ARCHIFY_SRC="${ARCHIFY_SRC:-${XDG_CACHE_HOME:-$HOME/.cache}/archify}"
+test -d "$ARCHIFY_SRC/.git" || git clone --depth 1 https://github.com/tt-a1i/archify.git "$ARCHIFY_SRC"
+export ARCHIFY_BIN="${ARCHIFY_BIN:-$ARCHIFY_SRC/bin/archify.mjs}"
+node "$ARCHIFY_BIN" doctor
 ```
 
-Set `ARCHIFY_BIN=/workspace/archify-src/archify/bin/archify.mjs` (Node ≥18). No API key.
-
-For full upstream schema, examples, and authoring rules, read `/workspace/archify-src/archify/SKILL.md` plus that repo's `references/`, `schemas/`, and `examples/`. This skill only records the box path and delivery flow.
+For full upstream schema, examples, and authoring rules, read `"$ARCHIFY_SRC/SKILL.md"` plus that repo's `references/`, `schemas/`, and `examples/`. This skill only records setup and delivery flow.
 
 ## When the user asks
 
 1. Pick diagram **type**: `architecture` | `workflow` | `sequence` | `dataflow` | `lifecycle` | `erd` | `class` | `tree` | `timeline` | `waterfall`. If unclear:
    `node "$ARCHIFY_BIN" guide "<short scenario>" --json`
 2. Gather scope from the user's ask and/or by reading the repo (read-only unless they ask for a commit/PR). Draw only what they asked for (one feature / one flow), not the whole system by default.
-3. New work folder:
-   `/workspace/archify-out/<type>-<slug>-<YYYYMMDD-HHMMSS>/`
-   (local time). Write `candidate.json` there.
-4. Author candidate JSON from `/workspace/archify-src/archify/schemas/<type>.schema.json` and one matching example. Pitfalls that fail validate:
+3. New work folder (local time), then write `candidate.json` there:
+
+```bash
+ARCHIFY_OUT="${ARCHIFY_OUT:-$PWD/archify-out}"
+mkdir -p "$ARCHIFY_OUT/<type>-<slug>-<YYYYMMDD-HHMMSS>"
+```
+
+Do not commit `archify-out/` unless the user asks.
+
+4. Author candidate JSON from `"$ARCHIFY_SRC/schemas/<type>.schema.json"` and one matching example. Pitfalls that fail validate:
    - `id` is letters/digits/`_` only, **must not** start with a digit.
    - Prefer automatic routes; avoid hand-written `via` / `fromSide` unless repairing layout.
    - Nodes inside a boundary must be listed in that boundary's `wraps`.
@@ -40,7 +48,7 @@ For full upstream schema, examples, and authoring rules, read `/workspace/archif
 5. Finalize (do not edit the candidate while it runs):
 
 ```bash
-cd /workspace/archify-out/<folder>
+cd "$ARCHIFY_OUT/<folder>"
 ARCHIFY_UPDATE_CHECK_DISABLED=1 \
   node "$ARCHIFY_BIN" finalize <type> candidate.json <slug>.html \
   --quality showcase --json
