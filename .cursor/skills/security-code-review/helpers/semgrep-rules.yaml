@@ -1,0 +1,151 @@
+# Local, offline Semgrep rules for high-impact sink triage.
+# Hits are hypotheses — confirm with the checklists. Do not pull registry packs.
+rules:
+  - id: py-os-command
+    languages: [python]
+    severity: ERROR
+    message: OS command execution sink (os.system / os.popen / os.exec*)
+    pattern-either:
+      - pattern: os.system(...)
+      - pattern: os.popen(...)
+      - pattern: os.execv(...)
+      - pattern: os.execve(...)
+      - pattern: os.execvp(...)
+      - pattern: os.spawnv(...)
+      - pattern: os.spawnve(...)
+
+  - id: py-subprocess-shell
+    languages: [python]
+    severity: ERROR
+    message: subprocess invoked with shell=True
+    patterns:
+      - pattern: subprocess.$F(..., shell=True, ...)
+
+  - id: py-eval-exec
+    languages: [python]
+    severity: ERROR
+    message: Dynamic evaluation (eval/exec)
+    pattern-either:
+      - pattern: eval(...)
+      - pattern: exec(...)
+
+  - id: py-pickle-loads
+    languages: [python]
+    severity: ERROR
+    message: pickle/shelve/marshal load of potentially untrusted bytes
+    pattern-either:
+      - pattern: pickle.loads(...)
+      - pattern: pickle.load(...)
+      - pattern: shelve.open(...)
+      - pattern: marshal.loads(...)
+
+  - id: py-yaml-unsafe-load
+    languages: [python]
+    severity: ERROR
+    message: yaml.load may construct objects; confirm a safe loader is used
+    pattern-either:
+      - pattern: yaml.load(...)
+      - pattern: yaml.unsafe_load(...)
+
+  - id: py-template-from-string
+    languages: [python]
+    severity: ERROR
+    message: Template compiled or rendered from a string (possible SSTI)
+    pattern-either:
+      - pattern: jinja2.Template(...)
+      - pattern: $ENV.from_string(...)
+      - pattern: render_template_string(...)
+      - pattern: Template(...)
+
+  - id: py-jwt-unverified
+    languages: [python]
+    severity: ERROR
+    message: JWT decoded without signature verification
+    pattern-either:
+      - pattern: jwt.decode(..., verify=False, ...)
+      - pattern: 'jwt.decode(..., options={"verify_signature": False}, ...)'
+      - pattern: '$J.decode(..., options={"verify_signature": False}, ...)'
+
+  - id: py-requests-url
+    languages: [python]
+    severity: WARNING
+    message: HTTP client call — check whether the URL is attacker-controlled (SSRF)
+    pattern-either:
+      - pattern: requests.get(...)
+      - pattern: requests.post(...)
+      - pattern: requests.request(...)
+      - pattern: urllib.request.urlopen(...)
+      - pattern: httpx.get(...)
+      - pattern: httpx.post(...)
+      - pattern: httpx.request(...)
+
+  - id: js-child-process
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: child_process execution sink
+    pattern-either:
+      - pattern: child_process.exec(...)
+      - pattern: child_process.execSync(...)
+      - pattern: child_process.execFile(...)
+      - pattern: child_process.execFileSync(...)
+      - pattern: 'child_process.spawn(..., {shell: true}, ...)'
+      - pattern: exec(...)
+      - pattern: execSync(...)
+
+  - id: js-eval-function
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: Dynamic JavaScript evaluation
+    pattern-either:
+      - pattern: eval(...)
+      - pattern: new Function(...)
+      - pattern: vm.runInNewContext(...)
+      - pattern: vm.runInContext(...)
+      - pattern: vm.runInThisContext(...)
+
+  - id: js-innerhtml
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: HTML sink (innerHTML / dangerouslySetInnerHTML) — in-scope if an admin can view it
+    pattern-either:
+      - pattern: $EL.innerHTML = ...
+      - pattern: $EL.outerHTML = ...
+      - pattern: $EL.insertAdjacentHTML(...)
+      - pattern: document.write(...)
+      - pattern: "{dangerouslySetInnerHTML: ...}"
+
+  - id: js-jwt-decode-only
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: jwt.decode used (does not verify a signature by itself)
+    pattern: jwt.decode(...)
+
+  - id: php-command-eval
+    languages: [php]
+    severity: ERROR
+    message: Command execution or eval sink
+    pattern-either:
+      - pattern: exec(...)
+      - pattern: system(...)
+      - pattern: passthru(...)
+      - pattern: shell_exec(...)
+      - pattern: popen(...)
+      - pattern: proc_open(...)
+      - pattern: eval(...)
+      - pattern: assert(...)
+
+  - id: php-unserialize
+    languages: [php]
+    severity: ERROR
+    message: unserialize of potentially untrusted data
+    pattern: unserialize(...)
+
+  - id: php-include-var
+    languages: [php]
+    severity: ERROR
+    message: include/require of a non-literal (possible LFI/RFI)
+    pattern-either:
+      - pattern: include $X
+      - pattern: include_once $X
+      - pattern: require $X
+      - pattern: require_once $X
