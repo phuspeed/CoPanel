@@ -40,7 +40,7 @@ Lên M/L ngay trước lần phát hành đầu cho người dùng thật. Đán
 
 Backup chưa khôi phục thử thì coi như chưa có backup. Replica không thay backup (xoá nhầm sẽ lan).
 
-- **S — MUST:** Có bản dump/snapshot hoặc artefact bản trước; biết lệnh khôi phục/cài lại.
+- **S — MUST:** Có bản dump/snapshot hoặc artefact bản trước, **đã mở hoặc khôi phục thử được ít nhất một lần** (máy dev cũng được); biết lệnh khôi phục/cài lại. Bản chưa từng restore không tính là đã có backup.
 - **M — MUST:** Backup tự động, lưu tách khỏi máy prod; đã restore thử ít nhất một lần (ghi ngày + thời gian); kế hoạch rollback deploy (artefact/image cũ) đã viết lệnh cụ thể.
 - **L — MUST:** Như M, thêm PITR hoặc tương đương nếu có CSDL giao dịch; snapshot/restore-point trước migration; quyền xoá backup tách khỏi quyền ghi; diễn tập định kỳ (quý hoặc thường hơn).
 - Sau deploy nếu production lỗi: **rollback hoặc tắt cờ trước**, tìm nguyên nhân sau. Không tự chạy lệnh phá dữ liệu thật — đề xuất rồi chờ người.
@@ -82,6 +82,7 @@ Không lặp lại bài review sâu. Sanity trước phát hành:
 - Kiểm: dịch vụ lên, phiên bản khớp bản vừa phát, luồng chính (đăng nhập + một thao tác quan trọng).
 - Có tiêu chí lùi trong cửa sổ theo dõi ngắn (lỗi tăng, health đỏ → rollback).
 - Đã có CI/CD thì không deploy tay bỏ pipeline, trừ sự cố có ghi chú.
+- Khi giải nén hoặc cập nhật lên máy chủ (VPS/NAS): **không ghi đè** `.env`, `data/`, `uploads/`, `docker-compose.yml` (và file cấu hình prod tương đương), trừ khi người dùng yêu cầu rõ.
 
 ## 9. Desktop / PyInstaller
 
@@ -112,6 +113,7 @@ Không lặp lại bài review sâu. Sanity trước phát hành:
 Commit/tag: <SHA hoặc tag>
 Cổng chất lượng: `<lệnh>` → exit <n>
 Backup: lần restore thử <ngày, mất bao lâu> / N/A: <lý do>
+Unpack máy chủ: không đè .env/data/uploads/compose? / N/A: <lý do>
 Rollback: <lệnh hoặc artefact bản trước>
 Migration: không | có — đường lùi: <…>
 Secrets/cấu hình: sạch? validate lúc khởi động?
