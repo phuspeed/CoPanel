@@ -60,3 +60,4 @@ Skill dùng chung nằm ở `.cursor/skills/`. Agent Cursor (kể cả Cloud) đ
 - [session-handover](.cursor/skills/session-handover/SKILL.md) — khi kết thúc phiên còn việc dở, hoặc bắt đầu lại; ghi/đọc `docs/HANDOVER.md`.
 - [security-code-review](.cursor/skills/security-code-review/SKILL.md) — rà bảo mật trên repo/lab của mình, tập trung chiếm quyền server, inject mã độc, leo quyền.
 - [archify-diagram](.cursor/skills/archify-diagram/SKILL.md) — khi cần vẽ sơ đồ hệ thống/tính năng bằng Archify (HTML + PNG); không dùng cho Mermaid nhanh trong PR.
+- [system-design-compass](.cursor/skills/system-design-compass/SKILL.md) — khi thêm/nâng module, API, cache, sync, hoặc bàn trade-off kiến trúc (không dùng để vẽ sơ đồ).

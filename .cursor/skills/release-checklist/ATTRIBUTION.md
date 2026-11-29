@@ -38,6 +38,8 @@ warranty of any kind.
 - Desktop release hygiene: no secrets in the bundle, checksums, optional code
   signing and safe auto-update, allowlisted privileged helpers (`desktop-app`).
 
+
+- A production unpack must not overwrite `.env`, `data/`, `uploads/`, or compose unless the owner asks (from project deploy practice; also common in X-Templates-style release gates).
 ## Intentionally not adopted
 
 - Installing X-Templates, `xt.py`, `xt.yaml`, BLUEPRINT.md composition, or
