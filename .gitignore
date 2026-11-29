@@ -6,7 +6,10 @@ __pycache__/
 *$py.class
 *.so
 .Python
-.cursor/
+# Cursor local state — keep shared skills in Git
+.cursor/*
+!.cursor/skills/
+!.cursor/skills/**
 build/
 develop-eggs/
 dist/

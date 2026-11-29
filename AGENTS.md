@@ -51,3 +51,12 @@ The update script provisions a Python venv at `backend/venv` and installs fronte
   environment problem — run those tests alone to see them green.
 - Frontend has no dedicated lint script; use `npx tsc --noEmit` for type-checking
   and `npm run build` (`tsc && vite build`) for the production build.
+
+## Agent skills
+
+Skill dùng chung nằm ở `.cursor/skills/`. Agent Cursor (kể cả Cloud) đọc các thư mục này. Chỉ mở skill khi việc khớp mô tả.
+
+- [release-checklist](.cursor/skills/release-checklist/SKILL.md) — trước khi cắt bản, deploy, hoặc kiểm sẵn sàng lên production (checklist theo quy mô S/M/L).
+- [session-handover](.cursor/skills/session-handover/SKILL.md) — khi kết thúc phiên còn việc dở, hoặc bắt đầu lại; ghi/đọc `docs/HANDOVER.md`.
+- [security-code-review](.cursor/skills/security-code-review/SKILL.md) — rà bảo mật trên repo/lab của mình, tập trung chiếm quyền server, inject mã độc, leo quyền.
+- [archify-diagram](.cursor/skills/archify-diagram/SKILL.md) — khi cần vẽ sơ đồ hệ thống/tính năng bằng Archify (HTML + PNG); không dùng cho Mermaid nhanh trong PR.
