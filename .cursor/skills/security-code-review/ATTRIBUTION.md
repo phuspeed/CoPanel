@@ -4,7 +4,7 @@ This skill rewrites, in our own words, methodology and vulnerability-class struc
 
 - License: Apache License 2.0
 - Copyright: Copyright 2025 OmniSecure Inc.
-- Full license text: the `LICENSE` file in that repository, or the copy shipped with the installed package at `strix_agent-1.7.0.dist-info/licenses/LICENSE`
+- Full license text: the `LICENSE` file in that repository
 
 This directory is an independent rewrite. It is not a verbatim copy of Strix prompts, Jinja templates, or skill files, and it is not affiliated with OmniSecure Inc.
 
