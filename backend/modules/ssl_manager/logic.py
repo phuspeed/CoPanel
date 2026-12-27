@@ -3,6 +3,7 @@ SSL Manager Logic Layer
 Handles Let's Encrypt / Certbot and custom private keys for Nginx virtual hosts.
 """
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -29,6 +30,55 @@ def _reload_nginx() -> None:
     sysexec.run(["nginx", "-t"], timeout=30, as_root=True)
     sysexec.run(["systemctl", "reload", "nginx"], timeout=30, as_root=True)
 
+_SERVER_NAME_RE = re.compile(r"(?:^|[\s{;])server_name\s+([^;]+);")
+_NON_DOMAIN_SERVER_NAMES = {"on", "off", "_", "default", "localhost", "copanel"}
+
+
+def _strip_nginx_comments(content: str) -> str:
+    """Drop ``#...`` comment portions from each line (``#`` inside quotes is kept)."""
+    cleaned = []
+    for line in content.splitlines():
+        quote = None
+        cut = len(line)
+        for i, ch in enumerate(line):
+            if quote:
+                if ch == quote:
+                    quote = None
+            elif ch in ("'", '"'):
+                quote = ch
+            elif ch == "#":
+                cut = i
+                break
+        cleaned.append(line[:cut])
+    return "\n".join(cleaned)
+
+
+def _is_real_server_name(token: str) -> bool:
+    if not token or token in _NON_DOMAIN_SERVER_NAMES:
+        return False
+    # nginx variables ($host), regex names (~^sub\.), catch-all (_)
+    return not token.startswith(("$", "~", "_"))
+
+
+def extract_server_name_directives(content: str) -> List[List[str]]:
+    """Return the real domain tokens of each ``server_name`` directive, in order.
+
+    Only the ``server_name`` directive itself is matched, never directives that
+    merely end in it (e.g. ``proxy_ssl_server_name on;``), and commented-out
+    lines are ignored.
+    """
+    cleaned = _strip_nginx_comments(content or "")
+    directives: List[List[str]] = []
+    for names in _SERVER_NAME_RE.findall(cleaned):
+        tokens: List[str] = []
+        for raw in names.split():
+            token = raw.strip().strip("\"'").strip().lower()
+            if _is_real_server_name(token) and token not in tokens:
+                tokens.append(token)
+        directives.append(tokens)
+    return directives
+
+
 class SSLManager:
     @staticmethod
     def get_cert_expiry(cert_path: Path) -> str:
@@ -54,13 +104,10 @@ class SSLManager:
         extracted = []
         try:
             content = file_path.read_text(encoding="utf-8", errors="ignore")
-            # Extract server_names
-            import re
-            server_names = re.findall(r'server_name\s+([^;]+);', content)
-            for names in server_names:
-                for name in names.split():
-                    name = name.strip().lower()
-                    if name and name not in ["default", "localhost", "copanel"] and not name.startswith("_"):
+            # Extract server_names (real server_name directives only)
+            for names in extract_server_name_directives(content):
+                for name in names:
+                    if name not in extracted:
                         extracted.append(name)
         except Exception:
             pass
