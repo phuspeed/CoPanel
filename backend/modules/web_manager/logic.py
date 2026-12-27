@@ -59,10 +59,63 @@ def site_auth_meta_path(filename: str) -> Path:
     return ensure_site_auth_dir() / f"{sanitize_filename(filename)}.json"
 
 
+
+_SERVER_NAME_RE = re.compile(r"(?:^|[\s{;])server_name\s+([^;]+);")
+_NON_DOMAIN_SERVER_NAMES = {"on", "off", "_", "default", "localhost", "copanel"}
+
+
+def _strip_nginx_comments(content: str) -> str:
+    """Drop ``#...`` comment portions from each line (``#`` inside quotes is kept)."""
+    cleaned = []
+    for line in content.splitlines():
+        quote = None
+        cut = len(line)
+        for i, ch in enumerate(line):
+            if quote:
+                if ch == quote:
+                    quote = None
+            elif ch in ("'", '"'):
+                quote = ch
+            elif ch == "#":
+                cut = i
+                break
+        cleaned.append(line[:cut])
+    return "\n".join(cleaned)
+
+
+def _is_real_server_name(token: str) -> bool:
+    if not token or token in _NON_DOMAIN_SERVER_NAMES:
+        return False
+    # nginx variables ($host), regex names (~^sub\.), catch-all (_)
+    return not token.startswith(("$", "~", "_"))
+
+
+def extract_server_name_directives(content: str) -> List[List[str]]:
+    """Return the real domain tokens of each ``server_name`` directive, in order.
+
+    Only the ``server_name`` directive itself is matched, never directives that
+    merely end in it (e.g. ``proxy_ssl_server_name on;``), and commented-out
+    lines are ignored.
+    """
+    cleaned = _strip_nginx_comments(content or "")
+    directives: List[List[str]] = []
+    for names in _SERVER_NAME_RE.findall(cleaned):
+        tokens: List[str] = []
+        for raw in names.split():
+            token = raw.strip().strip("\"'").strip().lower()
+            if _is_real_server_name(token) and token not in tokens:
+                tokens.append(token)
+        directives.append(tokens)
+    return directives
+
+
 def parse_nginx_config(content: str) -> Dict[str, str]:
-    server_names = re.findall(r"server_name\s+([^;]+);", content)
+    server_name = "unknown"
+    for names in extract_server_name_directives(content):
+        if names:
+            server_name = " ".join(names)
+            break
     roots = re.findall(r"root\s+([^;]+);", content)
-    server_name = server_names[0].strip() if server_names else "unknown"
     root_path = roots[0].strip() if roots else "unknown"
     return {"domain": server_name, "root": root_path}
 
