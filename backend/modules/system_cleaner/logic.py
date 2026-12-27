@@ -2,6 +2,8 @@ import os
 import subprocess
 from typing import Dict, List, Any
 
+from core import docker_cleanup
+
 def get_dir_size(path: str) -> int:
     """Returns size of a directory in bytes using du."""
     if not os.path.exists(path):
@@ -42,11 +44,22 @@ def get_junk_info() -> Dict[str, Any]:
     except Exception:
         pass
 
+    # Docker Build Cache and unused images (0 / unavailable when Docker is missing or stopped)
+    docker_usage = docker_cleanup.get_docker_disk_usage()
+    docker_available = bool(docker_usage.get("available"))
+    build_cache_bytes = int(docker_usage["build_cache"]["reclaimable_bytes"]) if docker_available else 0
+    unused_images_bytes = int(docker_usage["images"]["reclaimable_bytes"]) if docker_available else 0
+
     return {
         "apt_cache_bytes": apt_size,
         "journal_bytes": journal_size,
         "old_logs_bytes": old_logs_size,
-        "total_bytes": apt_size + journal_size + old_logs_size
+        "docker_available": docker_available,
+        "docker_reason": docker_usage.get("reason"),
+        "docker_build_cache_bytes": build_cache_bytes,
+        "docker_unused_images_bytes": unused_images_bytes,
+        # Default total excludes unused images: that category is optional (unchecked by default).
+        "total_bytes": apt_size + journal_size + old_logs_size + build_cache_bytes,
     }
 
 def clean_junk(categories: List[str]) -> Dict[str, Any]:
@@ -84,6 +97,27 @@ def clean_junk(categories: List[str]) -> Dict[str, Any]:
             logs.append(f"Removed {count} old log files.")
         except Exception as e:
             logs.append(f"Failed to remove old logs: {str(e)}")
+
+    if "docker_build_cache" in categories:
+        res = docker_cleanup.prune_build_cache()
+        if res.get("ok"):
+            logs.append(f"Pruned Docker Build Cache (docker builder prune -af). Reclaimed {res.get('reclaimed', '0B')}.")
+        elif res.get("reason") == "not_installed":
+            logs.append("Skipped Docker Build Cache: Docker is not installed.")
+        else:
+            logs.append(f"Failed to prune Docker Build Cache: {res.get('output') or res.get('reason')}")
+
+    if "docker_unused_images" in categories:
+        res = docker_cleanup.prune_images(all_unused=True)
+        if res.get("ok"):
+            logs.append(
+                "Removed unused Docker images (docker image prune -af). "
+                f"Reclaimed {res.get('reclaimed', '0B')}. Stopped containers and volumes were kept."
+            )
+        elif res.get("reason") == "not_installed":
+            logs.append("Skipped unused Docker images: Docker is not installed.")
+        else:
+            logs.append(f"Failed to remove unused Docker images: {res.get('output') or res.get('reason')}")
 
     return {"status": "ok", "logs": logs}
 
