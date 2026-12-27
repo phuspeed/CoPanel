@@ -9,8 +9,16 @@ interface JunkInfo {
   apt_cache_bytes: number;
   journal_bytes: number;
   old_logs_bytes: number;
+  docker_available?: boolean;
+  docker_reason?: string | null;
+  docker_build_cache_bytes?: number;
+  docker_unused_images_bytes?: number;
   total_bytes: number;
 }
+
+type JunkCategory = 'apt' | 'journal' | 'old_logs' | 'docker_build_cache' | 'docker_unused_images';
+
+const DEFAULT_CATEGORIES: JunkCategory[] = ['apt', 'journal', 'old_logs', 'docker_build_cache'];
 
 interface DiskItem {
   name: string;
@@ -35,6 +43,7 @@ export default function SystemCleanerDashboard() {
   const [junkLoading, setJunkLoading] = useState(false);
   const [cleanLoading, setCleanLoading] = useState(false);
   const [cleanLogs, setCleanLogs] = useState<string[]>([]);
+  const [selectedCats, setSelectedCats] = useState<JunkCategory[]>(DEFAULT_CATEGORIES);
 
   const [diskPath, setDiskPath] = useState('/');
   const [diskItems, setDiskItems] = useState<DiskItem[]>([]);
@@ -57,7 +66,15 @@ export default function SystemCleanerDashboard() {
       oldLogs: 'Rotated Logs',
       totalJunk: 'Total Junk Found',
       scanJunk: 'Scan Junk',
-      cleanJunk: 'Clean All Junk',
+      cleanJunk: 'Clean Selected',
+      dockerBuildCache: 'Docker Build Cache',
+      dockerUnusedImages: 'Unused Docker Images',
+      dockerBuildCacheDesc: 'Safe: cached build layers only. Next builds just run slower once.',
+      dockerUnusedImagesDesc: 'Optional: also removes tagged images not used by any container. Stopped containers and volumes are kept.',
+      optional: 'Optional',
+      selectedTotal: 'Selected to clean',
+      dockerUnavailable: 'Docker is not installed or not running, so Docker categories are hidden.',
+      unusedImagesWarn: 'Unused Docker images are selected: tagged images not used by any container will be deleted and must be pulled or rebuilt again.',
       cleaning: 'Cleaning...',
       cleanSuccess: 'System cleaned successfully!',
       cleanConfirm: 'Clean system junk files? This is safe but cannot be undone.',
@@ -89,7 +106,15 @@ export default function SystemCleanerDashboard() {
       oldLogs: 'File Log Cũ',
       totalJunk: 'Tổng Dung Lượng Rác',
       scanJunk: 'Quét Rác',
-      cleanJunk: 'Dọn Dẹp Ngay',
+      cleanJunk: 'Dọn Mục Đã Chọn',
+      dockerBuildCache: 'Docker Build Cache',
+      dockerUnusedImages: 'Docker Image Không Dùng',
+      dockerBuildCacheDesc: 'An toàn: chỉ xóa lớp cache khi build. Lần build sau chỉ chậm hơn một lần.',
+      dockerUnusedImagesDesc: 'Tùy chọn: xóa cả image có tag mà không container nào dùng. Container đang dừng và volume vẫn được giữ.',
+      optional: 'Tùy chọn',
+      selectedTotal: 'Đã chọn để dọn',
+      dockerUnavailable: 'Docker chưa cài hoặc không chạy nên các mục Docker được ẩn.',
+      unusedImagesWarn: 'Đang chọn Docker Image không dùng: các image có tag mà không container nào dùng sẽ bị xóa và phải pull hoặc build lại.',
       cleaning: 'Đang dọn...',
       cleanSuccess: 'Dọn dẹp hệ thống thành công!',
       cleanConfirm: 'Dọn rác hệ thống? An toàn nhưng không thể hoàn tác.',
@@ -167,7 +192,7 @@ export default function SystemCleanerDashboard() {
       const res = await fetch('/api/system_cleaner/clean', {
         method: 'POST',
         headers: authHeaders(),
-        body: JSON.stringify({ categories: ['apt', 'journal', 'old_logs'] }),
+        body: JSON.stringify({ categories: activeCats }),
       });
       const data = await res.json();
       if (res.ok) {
@@ -258,9 +283,32 @@ export default function SystemCleanerDashboard() {
     return parts.join('/') || '/';
   };
 
+  const dockerAvailable = !!junkInfo?.docker_available;
+  const categoryBytes = (cat: JunkCategory): number => {
+    if (!junkInfo) return 0;
+    switch (cat) {
+      case 'apt':
+        return junkInfo.apt_cache_bytes || 0;
+      case 'journal':
+        return junkInfo.journal_bytes || 0;
+      case 'old_logs':
+        return junkInfo.old_logs_bytes || 0;
+      case 'docker_build_cache':
+        return dockerAvailable ? junkInfo.docker_build_cache_bytes || 0 : 0;
+      case 'docker_unused_images':
+        return dockerAvailable ? junkInfo.docker_unused_images_bytes || 0 : 0;
+    }
+  };
+  const activeCats = selectedCats.filter(
+    (c) => dockerAvailable || (c !== 'docker_build_cache' && c !== 'docker_unused_images'),
+  );
+  const selectedBytes = activeCats.reduce((sum, c) => sum + categoryBytes(c), 0);
+  const toggleCat = (cat: JunkCategory) =>
+    setSelectedCats((prev) => (prev.includes(cat) ? prev.filter((c) => c !== cat) : [...prev, cat]));
+
   const confirmMessage =
     confirm?.kind === 'clean'
-      ? tr.cleanConfirm
+      ? `${tr.cleanConfirm}${activeCats.includes('docker_unused_images') ? `\n\n${tr.unusedImagesWarn}` : ''}`
       : confirm?.kind === 'delete'
         ? `${tr.deleteConfirm}\n\n${confirm.path || ''}`
         : '';
@@ -349,35 +397,81 @@ export default function SystemCleanerDashboard() {
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                  {[
-                    { label: tr.aptCache, val: junkInfo?.apt_cache_bytes, icon: Icons.Package },
-                    { label: tr.journalLogs, val: junkInfo?.journal_bytes, icon: Icons.Database },
-                    { label: tr.oldLogs, val: junkInfo?.old_logs_bytes, icon: Icons.FileText },
-                  ].map((item) => (
-                    <div
-                      key={item.label}
-                      className={`p-4 rounded-xl border flex items-center gap-4 ${isDark ? 'border-slate-800 bg-slate-950/40' : 'border-slate-200 bg-slate-50'}`}
+                  {([
+                    { id: 'apt', label: tr.aptCache, val: junkInfo?.apt_cache_bytes, icon: Icons.Package },
+                    { id: 'journal', label: tr.journalLogs, val: junkInfo?.journal_bytes, icon: Icons.Database },
+                    { id: 'old_logs', label: tr.oldLogs, val: junkInfo?.old_logs_bytes, icon: Icons.FileText },
+                    ...(dockerAvailable
+                      ? [
+                          { id: 'docker_build_cache', label: tr.dockerBuildCache, val: junkInfo?.docker_build_cache_bytes ?? 0, icon: Icons.Layers },
+                          { id: 'docker_unused_images', label: tr.dockerUnusedImages, val: junkInfo?.docker_unused_images_bytes ?? 0, icon: Icons.Box },
+                        ]
+                      : []),
+                  ] as { id: JunkCategory; label: string; val: number | undefined; icon: React.ComponentType<{ className?: string }> }[]).map((item) => {
+                    const checked = selectedCats.includes(item.id);
+                    const optional = item.id === 'docker_unused_images';
+                    return (
+                    <label
+                      key={item.id}
+                      className={`p-4 rounded-xl border flex items-center gap-4 cursor-pointer transition ${
+                        checked
+                          ? isDark
+                            ? 'border-teal-500/50 bg-teal-500/5'
+                            : 'border-teal-400 bg-teal-50/40'
+                          : isDark
+                            ? 'border-slate-800 bg-slate-950/40'
+                            : 'border-slate-200 bg-slate-50'
+                      }`}
                     >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleCat(item.id)}
+                        className="w-4 h-4 accent-teal-600 shrink-0"
+                        aria-label={item.label}
+                      />
                       <div className={`p-3 rounded-lg ${isDark ? 'bg-slate-800 text-teal-400' : 'bg-white shadow text-teal-600'}`}>
                         <item.icon className="w-6 h-6" />
                       </div>
-                      <div>
-                        <div className={`text-xs font-bold uppercase tracking-wider mb-1 ${muted}`}>{item.label}</div>
+                      <div className="min-w-0">
+                        <div className={`text-xs font-bold uppercase tracking-wider mb-1 flex items-center gap-2 ${muted}`}>
+                          <span>{item.label}</span>
+                          {optional && (
+                            <span className="px-1.5 py-0.5 rounded-full border border-amber-500/40 text-amber-500 text-[0.5625rem] normal-case tracking-normal">
+                              {tr.optional}
+                            </span>
+                          )}
+                        </div>
                         <div className={`text-lg font-mono font-bold ${isDark ? 'text-slate-200' : 'text-slate-700'}`}>
                           {item.val !== undefined ? fmtBytes(item.val) : '...'}
                         </div>
+                        {item.id === 'docker_build_cache' && <p className={`text-[0.6875rem] mt-1 ${muted}`}>{tr.dockerBuildCacheDesc}</p>}
+                        {optional && <p className={`text-[0.6875rem] mt-1 ${muted}`}>{tr.dockerUnusedImagesDesc}</p>}
                       </div>
-                    </div>
-                  ))}
+                    </label>
+                    );
+                  })}
                 </div>
+
+                {junkInfo && !dockerAvailable && junkInfo.docker_reason && (
+                  <p className={`text-xs flex items-center gap-1.5 ${muted}`}>
+                    <Icons.Info className="w-3.5 h-3.5 shrink-0" />
+                    {tr.dockerUnavailable}
+                  </p>
+                )}
+                {junkInfo && (
+                  <p className={`text-xs ${muted}`}>
+                    {tr.selectedTotal}: <span className="font-mono font-bold">{fmtBytes(selectedBytes)}</span>
+                  </p>
+                )}
 
                 <div className="flex flex-col sm:flex-row items-center gap-4 pt-4 border-t border-slate-200 dark:border-slate-800">
                   <button
                     type="button"
                     onClick={() => setConfirm({ kind: 'clean' })}
-                    disabled={cleanLoading || !junkInfo || junkInfo.total_bytes === 0}
+                    disabled={cleanLoading || !junkInfo || activeCats.length === 0}
                     className={`px-8 py-3 rounded-xl font-bold text-white shadow-lg flex items-center justify-center gap-2 transition w-full sm:w-auto ${
-                      cleanLoading || !junkInfo || junkInfo.total_bytes === 0
+                      cleanLoading || !junkInfo || activeCats.length === 0
                         ? 'bg-slate-400 cursor-not-allowed'
                         : 'bg-teal-600 hover:bg-teal-500 shadow-teal-500/20'
                     }`}

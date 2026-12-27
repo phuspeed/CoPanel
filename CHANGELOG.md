@@ -6,6 +6,12 @@ All notable changes to CoPanel are documented in this file.
 
 ### English
 
+**CoPanel 1.1.22: Docker Build Cache and unused image cleanup**
+
+- **System Cleaner → Junk Cleaner.** Each category is now a checkbox. APT cache, systemd journal and rotated logs stay checked, and two Docker categories are added when Docker is installed and running: **Docker Build Cache** (checked by default, safe: `docker builder prune -af`) and **Unused Docker Images** (marked Optional and unchecked by default: `docker image prune -af`, which also removes tagged images no container uses; images of stopped containers and volumes are kept). The scan reads `docker system df` and shows the reclaimable size of each Docker category. Hosts without Docker, or with the daemon stopped, simply hide the Docker categories.
+- **Docker Manager → Images.** A new **Docker Disk Usage** panel shows size and reclaimable space for Images, Containers, Local Volumes and Build Cache (`GET /api/docker_manager/disk-usage`). Buttons: **Prune Build Cache** (`POST /api/docker_manager/builder/prune`, `docker builder prune -af`), **Prune Dangling Images** (the existing `POST /api/docker_manager/images/prune`) and **Prune Unused Images** (`POST /api/docker_manager/images/prune?all=true`). Each asks for confirmation and shows the reclaimed space and the Docker output.
+- `POST /api/docker_manager/images/prune` without parameters behaves exactly as before (dangling images only).
+
 **CoPanel 1.1.21: stop EventSource 401 storms from a stale frontend dist**
 
 - Root cause: the sidebar/dock version badge reads `GET /health` (backend `VERSION`). Panel Update can check out 1.1.20+ while leaving `frontend/dist` untouched (rsync/git-clean exclude that tree; a failed Vite step keeps the previous dist). The live UI then still runs the pre-1.1.11 EventSource client, which puts the login JWT in `/api/platform/events?topics=jobs,notifications&access_token=...`. The backend correctly rejects query-string JWTs, so Task Center / notification live updates 401 in a tight loop. The rest of the panel keeps working because REST calls use the Bearer header, and after a few failures the jobs/notifications lists already fall back to polling.

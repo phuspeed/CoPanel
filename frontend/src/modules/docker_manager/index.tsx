@@ -89,6 +89,24 @@ function parseDockerLogs(raw: string): LogLine[] {
   return lines.reverse();
 }
 
+interface DockerDfRow {
+  total_count: number;
+  active: number;
+  size: string;
+  size_bytes: number;
+  reclaimable: string;
+  reclaimable_bytes: number;
+}
+
+interface DockerDiskUsage {
+  available: boolean;
+  reason?: string | null;
+  images: DockerDfRow;
+  containers: DockerDfRow;
+  volumes: DockerDfRow;
+  build_cache: DockerDfRow;
+}
+
 function formatLogTimestamp(iso: string, language: 'en' | 'vi'): string {
   try {
     return new Date(iso).toLocaleString(language === 'vi' ? 'vi-VN' : 'en-US', {
@@ -119,6 +137,10 @@ export default function DockerManagerDashboard() {
 
   const [loading, setLoading] = useState(false);
   const [imagesLoading, setImagesLoading] = useState(false);
+  const [diskUsage, setDiskUsage] = useState<DockerDiskUsage | null>(null);
+  const [diskUsageLoading, setDiskUsageLoading] = useState(false);
+  const [pruneBusy, setPruneBusy] = useState<null | 'build_cache' | 'dangling' | 'unused'>(null);
+  const [pruneNotice, setPruneNotice] = useState<{ text: string; isError: boolean; output?: string } | null>(null);
   const [imageUpdates, setImageUpdates] = useState<Record<string, ImageUpdateInfo>>({});
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [updatingImages, setUpdatingImages] = useState<Record<string, boolean>>({});
@@ -236,6 +258,24 @@ export default function DockerManagerDashboard() {
           updateCheckError: 'Check failed',
           updateQueued: 'Update queued — follow Task Center.',
           updateHint: 'Compare local digests with Docker Hub, then pull newer tags.',
+          diskUsageTitle: 'Docker Disk Usage',
+          duImages: 'Images',
+          duContainers: 'Containers',
+          duVolumes: 'Local Volumes',
+          duBuildCache: 'Build Cache',
+          duReclaimable: 'Reclaimable',
+          duUnavailable: 'Docker disk usage is unavailable (Docker not installed or daemon not running).',
+          pruneBuildCache: 'Prune Build Cache',
+          pruneBuildCacheHint: 'Safe: removes all unused build cache (docker builder prune -af).',
+          pruneDangling: 'Prune Dangling Images',
+          pruneUnused: 'Prune Unused Images',
+          pruneUnusedHint: 'Optional: removes every image not used by any container, including tagged ones. Stopped containers and volumes are kept.',
+          confirmPruneBuildCache: 'Remove all unused Docker build cache? Images, containers and volumes are not touched.',
+          confirmPruneDangling: 'Remove dangling (untagged) images?',
+          confirmPruneUnused: 'Remove ALL images not used by any container, including tagged ones? They must be pulled or rebuilt again. Stopped containers and volumes are kept.',
+          pruneDone: 'Done. Reclaimed',
+          pruneFailed: 'Prune failed',
+          pruning: 'Pruning…',
         },
         vi: {
           title: 'Docker Manager',
@@ -326,6 +366,24 @@ export default function DockerManagerDashboard() {
           updateCheckError: 'Lỗi kiểm tra',
           updateQueued: 'Đã xếp hàng cập nhật — theo dõi Task Center.',
           updateHint: 'So sánh digest local với Docker Hub, rồi pull tag mới hơn.',
+          diskUsageTitle: 'Dung Lượng Docker',
+          duImages: 'Images',
+          duContainers: 'Containers',
+          duVolumes: 'Volumes',
+          duBuildCache: 'Build Cache',
+          duReclaimable: 'Có thể thu hồi',
+          duUnavailable: 'Không đọc được dung lượng Docker (chưa cài Docker hoặc daemon không chạy).',
+          pruneBuildCache: 'Dọn Build Cache',
+          pruneBuildCacheHint: 'An toàn: xóa toàn bộ build cache không dùng (docker builder prune -af).',
+          pruneDangling: 'Dọn Image Lơ Lửng',
+          pruneUnused: 'Dọn Image Không Dùng',
+          pruneUnusedHint: 'Tùy chọn: xóa mọi image không container nào dùng, kể cả image có tag. Container đang dừng và volume vẫn được giữ.',
+          confirmPruneBuildCache: 'Xóa toàn bộ Docker build cache không dùng? Image, container và volume không bị ảnh hưởng.',
+          confirmPruneDangling: 'Xóa các image lơ lửng (không tag)?',
+          confirmPruneUnused: 'Xóa TẤT CẢ image không container nào dùng, kể cả image có tag? Sẽ phải pull hoặc build lại. Container đang dừng và volume vẫn được giữ.',
+          pruneDone: 'Xong. Đã thu hồi',
+          pruneFailed: 'Dọn thất bại',
+          pruning: 'Đang dọn…',
         },
       })[language || 'en'],
     [language],
@@ -479,13 +537,65 @@ export default function DockerManagerDashboard() {
     }
   }, []);
 
+  const fetchDiskUsage = useCallback(async () => {
+    setDiskUsageLoading(true);
+    try {
+      const r = await apiFetch('/api/docker_manager/disk-usage');
+      if (r.ok) {
+        const d = await r.json();
+        setDiskUsage(d.data || null);
+      }
+    } catch {
+      // ignore
+    } finally {
+      setDiskUsageLoading(false);
+    }
+  }, []);
+
+  const handlePrune = async (kind: 'build_cache' | 'dangling' | 'unused') => {
+    const confirmText =
+      kind === 'build_cache' ? tr.confirmPruneBuildCache : kind === 'dangling' ? tr.confirmPruneDangling : tr.confirmPruneUnused;
+    if (!confirm(confirmText)) return;
+    const url =
+      kind === 'build_cache'
+        ? '/api/docker_manager/builder/prune'
+        : kind === 'unused'
+          ? '/api/docker_manager/images/prune?all=true'
+          : '/api/docker_manager/images/prune';
+    setPruneBusy(kind);
+    setPruneNotice(null);
+    try {
+      const r = await apiFetch(url, { method: 'POST' });
+      const d = await r.json().catch(() => ({}));
+      if (r.ok) {
+        const output: string = typeof d.message === 'string' ? d.message : '';
+        const m = output.match(/Total(?: reclaimed)? space:\s*(\S+)/i);
+        const reclaimed = d.reclaimed || (m ? m[1] : '0B');
+        setPruneNotice({ text: `${tr.pruneDone} ${reclaimed}`, isError: false, output });
+      } else {
+        const detail = d.detail;
+        const text = typeof detail === 'string' ? detail : detail?.details || detail?.message || tr.pruneFailed;
+        setPruneNotice({ text: `${tr.pruneFailed}: ${text}`, isError: true });
+      }
+    } catch {
+      setPruneNotice({ text: tr.pruneFailed, isError: true });
+    } finally {
+      setPruneBusy(null);
+      fetchDiskUsage();
+      fetchImages();
+    }
+  };
+
   const refreshTab = useCallback(() => {
     if (tab === 'containers') fetchContainers();
     else if (tab === 'compose') fetchProjectsCount();
-    else if (tab === 'images') fetchImages();
+    else if (tab === 'images') {
+      fetchImages();
+      fetchDiskUsage();
+    }
     else if (tab === 'networks') fetchNetworks();
     else if (tab === 'volumes') fetchVolumes();
-  }, [tab, fetchContainers, fetchProjectsCount, fetchImages, fetchNetworks, fetchVolumes]);
+  }, [tab, fetchContainers, fetchProjectsCount, fetchImages, fetchNetworks, fetchVolumes, fetchDiskUsage]);
 
   useEffect(() => {
     fetchContainers();
@@ -495,6 +605,7 @@ export default function DockerManagerDashboard() {
   }, [language, fetchContainers, fetchProjectsCount, fetchStats]);
 
   useEffect(() => {
+    if (tab === 'images') fetchDiskUsage();
     if (tab === 'images' && images.length === 0) fetchImages();
     if (tab === 'networks' && networks.length === 0) fetchNetworks();
     if (tab === 'volumes' && volumes.length === 0) fetchVolumes();
@@ -1262,8 +1373,119 @@ export default function DockerManagerDashboard() {
     </div>
   );
 
+  const renderDiskUsage = () => {
+    const rows: { key: keyof Pick<DockerDiskUsage, 'images' | 'containers' | 'volumes' | 'build_cache'>; label: string }[] = [
+      { key: 'images', label: tr.duImages },
+      { key: 'containers', label: tr.duContainers },
+      { key: 'volumes', label: tr.duVolumes },
+      { key: 'build_cache', label: tr.duBuildCache },
+    ];
+    const btn = cn(
+      'inline-flex items-center gap-2 px-3 py-2 rounded-xl border text-xs font-bold transition disabled:opacity-50',
+      isDark ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200' : 'bg-white hover:bg-slate-50 border-slate-200 text-slate-700',
+    );
+    return (
+      <div className={cn('border rounded-2xl p-4 space-y-3', isDark ? 'bg-slate-900/40 border-slate-800' : 'bg-white border-slate-200')}>
+        <div className="flex items-center justify-between gap-2">
+          <h3 className={cn('text-sm font-bold flex items-center gap-2', isDark ? 'text-slate-100' : 'text-slate-800')}>
+            <Icons.HardDrive className="w-4 h-4 text-blue-500" />
+            {tr.diskUsageTitle}
+          </h3>
+          <button type="button" onClick={() => void fetchDiskUsage()} className={btn} title={tr.refresh}>
+            <Icons.RefreshCw className={cn('w-3.5 h-3.5', diskUsageLoading && 'animate-spin')} />
+          </button>
+        </div>
+        {diskUsage && !diskUsage.available ? (
+          <p className="text-xs text-slate-400">{tr.duUnavailable}</p>
+        ) : (
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            {rows.map(({ key, label }) => {
+              const row = diskUsage?.[key];
+              const highlight = key === 'build_cache';
+              return (
+                <div
+                  key={key}
+                  className={cn(
+                    'rounded-xl border p-3',
+                    highlight
+                      ? isDark
+                        ? 'border-blue-500/30 bg-blue-500/5'
+                        : 'border-blue-200 bg-blue-50/50'
+                      : isDark
+                        ? 'border-slate-800 bg-slate-950/40'
+                        : 'border-slate-200 bg-slate-50',
+                  )}
+                >
+                  <p className={cn('text-[0.625rem] uppercase font-bold tracking-widest', isDark ? 'text-slate-400' : 'text-slate-500')}>{label}</p>
+                  <p className={cn('text-lg font-mono font-bold', isDark ? 'text-slate-100' : 'text-slate-800')}>{row ? row.size : '…'}</p>
+                  <p className={cn('text-[0.6875rem]', isDark ? 'text-slate-400' : 'text-slate-500')}>
+                    {tr.duReclaimable}: <span className="font-mono">{row ? row.reclaimable : '…'}</span>
+                  </p>
+                </div>
+              );
+            })}
+          </div>
+        )}
+        {(!diskUsage || diskUsage.available) && (
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => void handlePrune('build_cache')}
+              disabled={pruneBusy !== null}
+              className="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs font-bold transition"
+              title={tr.pruneBuildCacheHint}
+            >
+              {pruneBusy === 'build_cache' ? <Icons.Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Icons.Eraser className="w-3.5 h-3.5" />}
+              {pruneBusy === 'build_cache' ? tr.pruning : tr.pruneBuildCache}
+            </button>
+            <button type="button" onClick={() => void handlePrune('dangling')} disabled={pruneBusy !== null} className={btn}>
+              {pruneBusy === 'dangling' ? <Icons.Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Icons.Trash2 className="w-3.5 h-3.5" />}
+              {tr.pruneDangling}
+            </button>
+            <button
+              type="button"
+              onClick={() => void handlePrune('unused')}
+              disabled={pruneBusy !== null}
+              className={cn(btn, 'border-amber-500/40 text-amber-500')}
+              title={tr.pruneUnusedHint}
+            >
+              {pruneBusy === 'unused' ? <Icons.Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Icons.Trash2 className="w-3.5 h-3.5" />}
+              {tr.pruneUnused}
+            </button>
+          </div>
+        )}
+        <p className={cn('text-[0.6875rem]', isDark ? 'text-slate-500' : 'text-slate-400')}>
+          {tr.pruneBuildCacheHint} {tr.pruneUnusedHint}
+        </p>
+        {pruneNotice && (
+          <div
+            className={cn(
+              'rounded-xl border px-3 py-2 text-xs',
+              pruneNotice.isError
+                ? 'bg-red-500/10 border-red-500/30 text-red-400'
+                : isDark
+                  ? 'bg-emerald-950/30 border-emerald-500/25 text-emerald-300'
+                  : 'bg-emerald-50 border-emerald-200 text-emerald-700',
+            )}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-medium">{pruneNotice.text}</span>
+              <button type="button" onClick={() => setPruneNotice(null)} className="opacity-70 hover:opacity-100">
+                ✕
+              </button>
+            </div>
+            {pruneNotice.output && (
+              <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap font-mono text-[0.625rem] opacity-80">{pruneNotice.output}</pre>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
   const renderImages = () => (
     <div className="space-y-4">
+      {renderDiskUsage()}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <p className={cn('text-[0.6875rem]', isDark ? 'text-slate-500' : 'text-slate-400')}>{tr.updateHint}</p>
         <button

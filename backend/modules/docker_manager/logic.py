@@ -592,9 +592,27 @@ class DockerService:
         result = self._run([self._docker_bin(), "rmi", image_ref])
         return self._ensure_ok(result, "Failed to remove image.")
 
-    def prune_images(self) -> str:
-        result = self._run([self._docker_bin(), "image", "prune", "-f"])
+    def prune_images(self, all_unused: bool = False) -> str:
+        # -f: dangling images only (legacy behaviour). -af: every image not used by any
+        # container, including tagged ones. Images of stopped containers are kept.
+        args = [self._docker_bin(), "image", "prune", "-af" if all_unused else "-f"]
+        result = self._run(args, timeout=900)
         return self._ensure_ok(result, "Failed to prune images.")
+
+    def prune_build_cache(self) -> str:
+        """Remove all unused build cache (docker builder prune -af)."""
+        result = self._run([self._docker_bin(), "builder", "prune", "-af"], timeout=900)
+        return self._ensure_ok(result, "Failed to prune Docker build cache.")
+
+    def get_disk_usage(self) -> Dict[str, Any]:
+        """Disk usage per Docker category from `docker system df`."""
+        from core import docker_cleanup
+
+        usage = docker_cleanup.get_docker_disk_usage()
+        if not usage.get("available") and usage.get("reason") == "not_installed" and self.allow_mock:
+            usage = dict(usage)
+            usage["mock"] = True
+        return usage
 
     def list_networks(self) -> List[Dict[str, Any]]:
         return self._list_simple(

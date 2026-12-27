@@ -470,10 +470,46 @@ async def remove_image(image_ref: str) -> Dict[str, Any]:
 
 
 @router.post("/images/prune")
-async def prune_images() -> Dict[str, Any]:
+async def prune_images(
+    all: bool = Query(False, description="Also remove unused tagged images (docker image prune -af)."),
+    user: Dict[str, Any] = Depends(require_user),
+) -> Dict[str, Any]:
     try:
-        message = await _run_sync(docker_service.prune_images)
-        return {"status": "success", "message": message}
+        message = await _run_sync(docker_service.prune_images, all)
+        record_audit(
+            "docker.images.prune",
+            module="docker_manager",
+            actor=user.get("username"),
+            actor_id=user.get("id"),
+            meta={"all": all},
+        )
+        return {"status": "success", "message": message, "all": all}
+    except Exception as exc:
+        _raise_http(exc)
+
+
+@router.get("/disk-usage")
+async def disk_usage() -> Dict[str, Any]:
+    try:
+        data = await _run_sync(docker_service.get_disk_usage)
+        return {"status": "success", "data": data}
+    except Exception as exc:
+        _raise_http(exc)
+
+
+@router.post("/builder/prune")
+async def prune_build_cache(user: Dict[str, Any] = Depends(require_user)) -> Dict[str, Any]:
+    try:
+        message = await _run_sync(docker_service.prune_build_cache)
+        record_audit(
+            "docker.builder.prune",
+            module="docker_manager",
+            actor=user.get("username"),
+            actor_id=user.get("id"),
+        )
+        from core.docker_cleanup import parse_reclaimed
+
+        return {"status": "success", "message": message, **parse_reclaimed(message or "")}
     except Exception as exc:
         _raise_http(exc)
 
