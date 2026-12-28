@@ -22,7 +22,7 @@ from zoneinfo import ZoneInfo, available_timezones
 import psutil
 import pyotp
 
-from passlib.hash import apr_md5_crypt
+from core.nginx_htpasswd import hash_htpasswd_password
 
 from core import user_model
 from core.security import verify_password
@@ -1310,7 +1310,7 @@ def _write_nginx_htpasswd(username: str, password: str) -> str:
     """Write nginx auth_basic_user_file using passlib (no apache2-utils)."""
     from core.nginx_htpasswd import secure_htpasswd_file, write_htpasswd_text
 
-    ht_line = f"{username}:{apr_md5_crypt.hash(password)}\n"
+    ht_line = f"{username}:{hash_htpasswd_password(password)}\n"
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     try:
         write_htpasswd_text(HTPASSWD_PATH, ht_line)

@@ -29,6 +29,68 @@ PM2_ALLOWED_ACTIONS = frozenset({"restart", "stop", "delete", "start"})
 PM2_TARGET_RE = re.compile(r"^[a-zA-Z0-9_.-]{1,128}$")
 
 
+PM2_USER_ENV = "COPANEL_PM2_USER"
+PM2_USER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}\$?$")
+
+
+def pm2_run_as_user() -> Optional[str]:
+    """Configured non-root PM2 owner from ``COPANEL_PM2_USER`` (copanel.env).
+
+    Empty, unset or ``root`` keeps the default behaviour (PM2 of the root
+    service account), so existing root PM2 apps are unchanged on upgrade.
+    Returns the user name, or "" when the configured value is invalid.
+    """
+    raw = os.environ.get(PM2_USER_ENV, "").strip()
+    if not raw or raw == "root":
+        return None
+    if not PM2_USER_RE.match(raw):
+        return ""
+    return raw
+
+
+def pm2_command(args: List[str], pm2_bin: str = "pm2") -> Optional[List[str]]:
+    """argv for a pm2 command, optionally as the configured non-root user.
+
+    Returns None when ``COPANEL_PM2_USER`` is set but invalid or unknown, so the
+    panel never silently falls back to root's PM2.
+    """
+    user = pm2_run_as_user()
+    if user is None:
+        return [pm2_bin, *args]
+    if not user:
+        return None
+    try:
+        import pwd
+
+        pw = pwd.getpwnam(user)
+    except (KeyError, ImportError, OSError):
+        return None
+    if pw.pw_uid == 0:
+        return [pm2_bin, *args]
+    runuser = shutil.which("runuser")
+    if not runuser:
+        for cand in ("/usr/sbin/runuser", "/sbin/runuser"):
+            if os.path.isfile(cand):
+                runuser = cand
+                break
+    if not runuser:
+        return None
+    pm2_home = os.path.join(pw.pw_dir, ".pm2")
+    return [
+        runuser,
+        "-u",
+        user,
+        "--",
+        "env",
+        f"HOME={pw.pw_dir}",
+        f"USER={user}",
+        f"LOGNAME={user}",
+        f"PM2_HOME={pm2_home}",
+        pm2_bin,
+        *args,
+    ]
+
+
 def validate_pm2_target(target: str) -> bool:
     if not isinstance(target, str) or not target:
         return False
@@ -462,7 +524,10 @@ class SystemMonitor:
         if not shutil.which("pm2"):
             return []
         try:
-            res = subprocess.run(["pm2", "jlist"], capture_output=True, text=True, timeout=5)
+            cmd = pm2_command(["jlist"])
+            if cmd is None:
+                return []
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
             if res.returncode == 0:
                 return json.loads(res.stdout)
         except Exception:
@@ -482,7 +547,10 @@ class SystemMonitor:
         if not _pm2_target_exists(processes, target):
             return False
         try:
-            res = subprocess.run(["pm2", action, "--", target], capture_output=True, text=True, timeout=5)
+            cmd = pm2_command([action, "--", target])
+            if cmd is None:
+                return False
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
             return res.returncode == 0
         except Exception:
             return False

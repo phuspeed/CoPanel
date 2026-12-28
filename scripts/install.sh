@@ -2151,14 +2151,147 @@ copanel_nginx_user() {
     return 1
 }
 
+# nginx-only group for Basic Auth htpasswd files.
+#
+# 0640 root:<nginx-user> is readable by every process of the nginx worker user,
+# which on Debian/Ubuntu is www-data -- the same user PHP-FPM pools run as.
+# Instead, workers get the dedicated group copanel-nginx through the nginx.conf
+# directive `user <worker> copanel-nginx;` (nginx setgid()s to that group and
+# runs initgroups(<worker>, copanel-nginx)). PHP-FPM keeps its own group, and
+# copanel-nginx has no members, so PHP cannot read the hashes.
+# A systemd SupplementaryGroups drop-in does not work: nginx workers drop the
+# master's supplementary groups via initgroups().
+# The worker user is listed in its own primary group so workers keep that GID as
+# a supplementary group (no new privileges).
+COPANEL_HTPASSWD_GROUP="copanel-nginx"
+
+copanel_nginx_conf_path() {
+    local conf
+    if [[ -n "${COPANEL_TEST_NGINX_CONF:-}" ]]; then
+        [[ -f "${COPANEL_TEST_NGINX_CONF}" ]] && printf '%s\n' "${COPANEL_TEST_NGINX_CONF}"
+        return 0
+    fi
+    for conf in /etc/nginx/nginx.conf /usr/local/nginx/conf/nginx.conf; do
+        if [[ -f "$conf" ]]; then
+            printf '%s\n' "$conf"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Prints "<line-number> <user> <group-or-empty>" for the first uncommented user directive.
+copanel_nginx_user_directive() {
+    local conf="$1"
+    awk '
+        /^[[:space:]]*#/ { next }
+        /^[[:space:]]*user[[:space:]]+[A-Za-z0-9_.-]+([[:space:]]+[A-Za-z0-9_.-]+)?[[:space:]]*;/ {
+            u = $2; g = ""
+            if (NF >= 3 && $3 != ";") g = $3
+            sub(/;.*/, "", u); sub(/;.*/, "", g)
+            print NR, u, g
+            exit
+        }' "$conf"
+}
+
+copanel_nginx_master_not_root() {
+    # True only when an nginx master is running and none of them is root.
+    local pid found=1
+    for pid in $(pgrep -f 'nginx: master process' 2>/dev/null); do
+        found=0
+        if [[ "$(stat -c %u "/proc/${pid}" 2>/dev/null)" == "0" ]]; then
+            return 1
+        fi
+    done
+    [[ "$found" == "0" ]]
+}
+
+# Returns 0 when nginx workers use copanel-nginx as their group.
+copanel_setup_nginx_only_group() {
+    local conf directive lineno worker wgroup primary tmp name
+    conf="$(copanel_nginx_conf_path || true)"
+    [[ -n "$conf" ]] || return 1
+    directive="$(copanel_nginx_user_directive "$conf" || true)"
+    if [[ -n "$directive" ]]; then
+        read -r lineno worker wgroup <<< "$directive"
+        getent passwd "$worker" >/dev/null 2>&1 || return 1
+    else
+        worker="$(copanel_nginx_user || true)"
+        [[ -n "$worker" ]] || return 1
+        lineno=""
+        wgroup=""
+    fi
+    primary="$(id -gn "$worker" 2>/dev/null || true)"
+    local changed=0
+
+    if [[ "$wgroup" == "$COPANEL_HTPASSWD_GROUP" ]] && getent group "$COPANEL_HTPASSWD_GROUP" >/dev/null 2>&1; then
+        :
+    else
+        if [[ -n "$wgroup" && -n "$primary" && "$wgroup" != "$primary" ]]; then
+            return 1
+        fi
+        [[ "$(id -u)" == "0" ]] || return 1
+        if copanel_nginx_master_not_root; then
+            return 1
+        fi
+        if ! getent group "$COPANEL_HTPASSWD_GROUP" >/dev/null 2>&1; then
+            groupadd --system "$COPANEL_HTPASSWD_GROUP" >/dev/null 2>&1 || true
+            getent group "$COPANEL_HTPASSWD_GROUP" >/dev/null 2>&1 || return 1
+        fi
+        changed=1
+        tmp="$(mktemp)" || return 1
+        if [[ -n "$lineno" ]]; then
+            awk -v n="$lineno" -v u="$worker" -v g="$COPANEL_HTPASSWD_GROUP" \
+                'NR == n { match($0, /^[[:space:]]*/); print substr($0, 1, RLENGTH) "user " u " " g ";"; next } { print }' \
+                "$conf" > "$tmp" || { rm -f "$tmp"; return 1; }
+        else
+            { printf 'user %s %s;\n' "$worker" "$COPANEL_HTPASSWD_GROUP"; cat "$conf"; } > "$tmp" || { rm -f "$tmp"; return 1; }
+        fi
+        cat "$tmp" > "$conf" || { rm -f "$tmp"; return 1; }
+        rm -f "$tmp"
+    fi
+
+    if [[ "$(id -u)" == "0" ]]; then
+        for name in "$worker" www-data nginx; do
+            if getent group "$COPANEL_HTPASSWD_GROUP" | awk -F: -v u="$name" '{ n = split($4, m, ","); for (i = 1; i <= n; i++) if (m[i] == u) exit 0; exit 1 }'; then
+                gpasswd -d "$name" "$COPANEL_HTPASSWD_GROUP" >/dev/null 2>&1 || true
+            fi
+        done
+        if [[ -n "$primary" ]] && ! getent group "$primary" | awk -F: -v u="$worker" '{ n = split($4, m, ","); for (i = 1; i <= n; i++) if (m[i] == u) exit 0; exit 1 }'; then
+            gpasswd -a "$worker" "$primary" >/dev/null 2>&1 && changed=1
+        fi
+    fi
+    if [[ "$changed" == "1" ]]; then
+        if [[ -z "${COPANEL_TEST_NGINX_CONF:-}" ]] && command -v nginx >/dev/null 2>&1; then
+            if ! nginx -t >/dev/null 2>&1; then
+                # Should not happen; restore by rewriting the directive back.
+                if [[ -n "$lineno" ]]; then
+                    tmp="$(mktemp)"
+                    awk -v n="$lineno" -v u="$worker" -v g="$wgroup" \
+                        'NR == n { match($0, /^[[:space:]]*/); printf "%suser %s%s;\n", substr($0, 1, RLENGTH), u, (g == "" ? "" : " " g); next } { print }' \
+                        "$conf" > "$tmp" && cat "$tmp" > "$conf"
+                    rm -f "$tmp"
+                fi
+                return 1
+            fi
+            if pgrep -f 'nginx: master process' >/dev/null 2>&1; then
+                systemctl reload nginx >/dev/null 2>&1 || nginx -s reload >/dev/null 2>&1 || true
+            fi
+        fi
+    fi
+    return 0
+}
+
 # After lock-down, make only Basic Auth htpasswd files readable by nginx.
 # config/ and config/web_auth/ are 0711 (traverse by exact path, no listing).
 # config/ssl/ stays 0700. jwt_secret, DBs, JSON, and keys stay 0600 root:root.
-# htpasswd files become 0640 root:<nginx-user>.
+# htpasswd files become 0640 root:copanel-nginx, or 0640 root:<nginx-user>
+# when the nginx-only group cannot be set up safely (fallback, keeps Basic Auth working).
 copanel_expose_nginx_htpasswd() {
     local config_dir="${CoPanel_HOME}/config"
     local web_auth="${config_dir}/web_auth"
     local nginx_user=""
+    local ht_group=""
     local f
 
     [[ -d "$config_dir" ]] || return 0
@@ -2169,19 +2302,23 @@ copanel_expose_nginx_htpasswd() {
     fi
 
     nginx_user="$(copanel_nginx_user || true)"
+    ht_group="$nginx_user"
+    if copanel_setup_nginx_only_group; then
+        ht_group="$COPANEL_HTPASSWD_GROUP"
+    fi
 
     if [[ -f "${config_dir}/panel_access.htpasswd" ]]; then
         chmod 640 "${config_dir}/panel_access.htpasswd" || true
-        if [[ -n "$nginx_user" ]]; then
-            chown "root:${nginx_user}" "${config_dir}/panel_access.htpasswd" || true
+        if [[ -n "$ht_group" ]]; then
+            chown "root:${ht_group}" "${config_dir}/panel_access.htpasswd" || true
         fi
     fi
     if [[ -d "$web_auth" ]]; then
         for f in "${web_auth}"/*.htpasswd; do
             [[ -f "$f" ]] || continue
             chmod 640 "$f" || true
-            if [[ -n "$nginx_user" ]]; then
-                chown "root:${nginx_user}" "$f" || true
+            if [[ -n "$ht_group" ]]; then
+                chown "root:${ht_group}" "$f" || true
             fi
         done
     fi
