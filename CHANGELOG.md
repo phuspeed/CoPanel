@@ -6,6 +6,17 @@ All notable changes to CoPanel are documented in this file.
 
 ### English
 
+**CoPanel 1.1.23: File Manager tabs and search, login audit IP, htpasswd hardening**
+
+- **File Manager 1.0.20.** Tabs at the top of the File Manager: each tab keeps its own folder, history, search and selection; `+` opens a new tab, middle-click closes one, right-click a tab to duplicate or close it, and right-click a folder → **Open in new tab**. The clipboard is shared across tabs, and open tabs are restored on reload. Search can include subfolders (**Tìm cả thư mục con**): `GET /api/file_manager/search?path=&q=&recursive=true` returns nested matches with `relative_path` and a `truncated` flag, stays inside the user's allowed folders, never follows symlinks, and skips `/proc`, `/sys` and `/dev` when searching from `/`.
+- **Login audit and lockout.** `auth.login.ok`, `auth.login.fail` and the new `auth.login.locked` rows in `audit_log` now record the client IP (previously always empty). Forwarding headers are trusted only from the local nginx, preferring `X-Real-IP`. A locked account (10 failures in 15 minutes) still gets HTTP 429, now with a message saying how many minutes remain, shown on the login form.
+- **Panel Update.** The upgrade dialog has a **Check now** / **Kiểm tra lại** button; `GET /api/platform/panel-update/check?force=true` bypasses the 1-hour in-memory cache (with a 10-second anti-spam guard), so a new release shows up without restarting `copanel`.
+- **htpasswd.** `panel_access.htpasswd` and `config/web_auth/*.htpasswd` are now `0640 root:copanel-nginx`, a dedicated group with no members that only nginx workers carry (`user <worker> copanel-nginx;` in `nginx.conf`), so PHP-FPM workers running as `www-data` can no longer read the hashes. New passwords are hashed with bcrypt (`$2y$`); existing `$apr1$` entries keep working until the password is changed. If the group setup is not possible, the previous permissions are kept so Basic Auth never fails.
+- **uninstall.sh.** Safe mode keeps nginx vhosts working: site htpasswd and SSL files under `/opt/copanel` that a vhost still references are moved to `/var/lib/copanel-uninstalled/` and symlinked back. `copanel-update.service`/`.timer` and `/var/lib/copanel-update` are removed. The purge-mode warning now says what is actually removed.
+- **Optional non-root PM2.** Set `COPANEL_PM2_USER` in `/opt/copanel/config/copanel.env` to run PM2 commands as that user; unset keeps the current root behaviour.
+- **SSL Manager / Web Manager.** Only real `server_name` directives are parsed, so `proxy_ssl_server_name on;` no longer shows up as a domain named `on` (#96).
+- `frontend/prebuilt/dist.tar.gz` rebuilt for hosts without AVX.
+
 **CoPanel 1.1.22: Docker Build Cache and unused image cleanup**
 
 - **System Cleaner → Junk Cleaner.** Each category is now a checkbox. APT cache, systemd journal and rotated logs stay checked, and two Docker categories are added when Docker is installed and running: **Docker Build Cache** (checked by default, safe: `docker builder prune -af`) and **Unused Docker Images** (marked Optional and unchecked by default: `docker image prune -af`, which also removes tagged images no container uses; images of stopped containers and volumes are kept). The scan reads `docker system df` and shows the reclaimable size of each Docker category. Hosts without Docker, or with the daemon stopped, simply hide the Docker categories.
@@ -198,6 +209,14 @@ All notable changes to CoPanel are documented in this file.
 - Project list status uses a single `docker ps` instead of N× `compose ps`.
 
 ### Tiếng Việt (tóm tắt)
+
+- CoPanel 1.1.23:
+  - File Manager 1.0.20: mở nhiều thẻ (mỗi thẻ giữ thư mục, lịch sử, tìm kiếm riêng; chuột phải thư mục → Mở trong thẻ mới; khôi phục thẻ khi tải lại) và tìm kiếm cả trong thư mục con, kết quả có `relative_path`, không đi theo symlink.
+  - Nhật ký đăng nhập (`audit_log`) ghi IP client cho cả lần thành công và thất bại. Khi bị khoá tạm do nhập sai nhiều lần, trang đăng nhập báo còn khoảng bao nhiêu phút.
+  - Hộp thoại cập nhật có nút **Kiểm tra lại** để bỏ qua cache 1 giờ, không cần restart `copanel`.
+  - File `htpasswd` chuyển sang nhóm riêng `copanel-nginx` chỉ nginx đọc được (PHP `www-data` không đọc được hash); mật khẩu mới băm bằng bcrypt `$2y$`, hash `$apr1$` cũ vẫn dùng được.
+  - `uninstall.sh`: chế độ gỡ an toàn giữ các vhost còn trỏ vào file của panel; dọn `copanel-update` và `/var/lib/copanel-update`; cảnh báo chế độ gỡ sạch ghi đúng những gì bị xoá. Tuỳ chọn `COPANEL_PM2_USER` để PM2 chạy bằng user khác root.
+  - SSL Manager / Web Manager không còn nhận nhầm `proxy_ssl_server_name on;` thành domain tên `on`.
 
 - CoPanel 1.1.21:
   - Nguyên nhân: số phiên bản ở chân trang / dock lấy từ `GET /health` (backend), nên panel có thể hiện 1.1.20 trong khi `frontend/dist` vẫn là bản cũ (trước 1.1.11). Client cũ gắn JWT vào `/api/platform/events?access_token=...`, backend từ chối đúng cách, Task Center / thông báo spam 401 liên tục. Các API còn lại vẫn chạy vì dùng header Bearer; danh sách việc/thông báo vẫn cập nhật nhờ polling.
