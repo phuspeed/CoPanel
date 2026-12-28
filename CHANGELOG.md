@@ -6,6 +6,12 @@ All notable changes to CoPanel are documented in this file.
 
 ### English
 
+**CoPanel 1.1.24: hotfix for install.sh overwriting /etc/nginx/nginx.conf**
+
+- **Installer.** 1.1.23 added a second `copanel_nginx_conf_path()` to `scripts/install.sh` (for the main `nginx.conf`, used by the nginx-only htpasswd group). Bash silently lets a later definition replace an earlier one, so Step 5 resolved the CoPanel site file to `/etc/nginx/nginx.conf` and wrote the vhost (starting with `upstream copanel_backend`) over the main config; `nginx -t` then failed with `"upstream" directive is not allowed here`. The new function is renamed to `copanel_nginx_main_conf_path()`. Step 5 now refuses to continue if the site path is empty or named `nginx.conf`, so the main config can never be overwritten this way. Regression tests fail on any duplicate bash function in `scripts/install.sh` or `scripts/uninstall.sh`, check both path functions, and run the real Step 5 to confirm the site goes to `sites-available/copanel`, `nginx.conf` is untouched and `nginx -t` passes.
+- If a 1.1.23 install already overwrote `/etc/nginx/nginx.conf`, restore it first (for example `sudo mv /etc/nginx/nginx.conf /etc/nginx/nginx.conf.broken && sudo apt-get install --reinstall -o Dpkg::Options::="--force-confmiss" nginx-common && sudo nginx -t && sudo systemctl reload nginx`, or copy back a backup), then update to 1.1.24.
+- `frontend/prebuilt/dist.tar.gz` is unchanged from 1.1.23.
+
 **CoPanel 1.1.23: File Manager tabs and search, login audit IP, htpasswd hardening**
 
 - **File Manager 1.0.20.** Tabs at the top of the File Manager: each tab keeps its own folder, history, search and selection; `+` opens a new tab, middle-click closes one, right-click a tab to duplicate or close it, and right-click a folder → **Open in new tab**. The clipboard is shared across tabs, and open tabs are restored on reload. Search can include subfolders (**Tìm cả thư mục con**): `GET /api/file_manager/search?path=&q=&recursive=true` returns nested matches with `relative_path` and a `truncated` flag, stays inside the user's allowed folders, never follows symlinks, and skips `/proc`, `/sys` and `/dev` when searching from `/`.
@@ -209,6 +215,10 @@ All notable changes to CoPanel are documented in this file.
 - Project list status uses a single `docker ps` instead of N× `compose ps`.
 
 ### Tiếng Việt (tóm tắt)
+
+- CoPanel 1.1.24:
+  - Sửa lỗi `install.sh` của 1.1.23 ghi đè `/etc/nginx/nginx.conf`: PR #99 thêm một hàm `copanel_nginx_conf_path()` thứ hai, bash lặng lẽ dùng định nghĩa sau đè định nghĩa trước, nên Bước 5 ghi vhost của panel (bắt đầu bằng `upstream`) vào file cấu hình chính của nginx và `nginx -t` báo lỗi. Hàm mới được đổi tên thành `copanel_nginx_main_conf_path()`; Bước 5 dừng lại nếu đường dẫn site rỗng hoặc tên là `nginx.conf`. Thêm test hồi quy bắt mọi hàm bash bị định nghĩa trùng trong `install.sh`/`uninstall.sh` và chạy thật Bước 5 để kiểm tra `nginx.conf` không bị đụng tới.
+  - Nếu máy đã bị 1.1.23 ghi đè `/etc/nginx/nginx.conf` thì khôi phục file đó trước rồi mới cập nhật lên 1.1.24.
 
 - CoPanel 1.1.23:
   - File Manager 1.0.20: mở nhiều thẻ (mỗi thẻ giữ thư mục, lịch sử, tìm kiếm riêng; chuột phải thư mục → Mở trong thẻ mới; khôi phục thẻ khi tải lại) và tìm kiếm cả trong thư mục con, kết quả có `relative_path`, không đi theo symlink.
