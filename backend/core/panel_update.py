@@ -30,6 +30,9 @@ _CACHE: Dict[str, Any] = {}
 _CACHE_AT: float = 0.0
 _CACHE_TTL_OK = 3600
 _CACHE_TTL_ERR = 300
+# A forced ("Check now") refresh skips the 1-hour cache, but repeated clicks
+# within this short window reuse the last result so GitHub is not hammered.
+_FORCE_MIN_INTERVAL = 10
 
 
 def copanel_home() -> Path:
@@ -158,14 +161,19 @@ def _fetch_remote_version() -> Tuple[Optional[str], Optional[str], Optional[str]
     return None, last_error, last_kind
 
 
-def check_for_update() -> Dict[str, Any]:
+def check_for_update(force: bool = False) -> Dict[str, Any]:
+    """Latest release vs local version. ``force=True`` bypasses the 1-hour cache."""
     global _CACHE, _CACHE_AT
 
     now = time.time()
     if _CACHE:
-        ttl = _CACHE_TTL_OK if not _CACHE.get("fetch_error") else _CACHE_TTL_ERR
-        if (now - _CACHE_AT) < ttl:
-            return dict(_CACHE)
+        if force:
+            if (now - _CACHE_AT) < _FORCE_MIN_INTERVAL:
+                return dict(_CACHE)
+        else:
+            ttl = _CACHE_TTL_OK if not _CACHE.get("fetch_error") else _CACHE_TTL_ERR
+            if (now - _CACHE_AT) < ttl:
+                return dict(_CACHE)
 
     local = read_local_version()
     remote, fetch_error, fetch_error_kind = _fetch_remote_version()

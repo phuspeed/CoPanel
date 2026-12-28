@@ -25,6 +25,8 @@ export interface PanelUpgradeLabels {
   upgradeIntro: string;
   upgradeTitle: string;
   viewReleases: string;
+  checkNow: string;
+  checking: string;
 }
 
 interface Props {
@@ -34,7 +36,7 @@ interface Props {
 }
 
 export default function PanelUpgradeModal({ state, isDark, labels }: Props) {
-  const { info, modalOpen, closeModal: onClose, running, log, progress, success, failed, restarting, runUpgrade } = state;
+  const { info, modalOpen, closeModal: onClose, running, log, progress, success, failed, restarting, runUpgrade, checking, checkNow } = state;
   const logRef = useRef<HTMLPreElement>(null);
 
   useEffect(() => {
@@ -133,6 +135,16 @@ export default function PanelUpgradeModal({ state, isDark, labels }: Props) {
         </div>
 
         <div className={`flex justify-end gap-2 border-t px-5 py-4 ${isDark ? 'border-slate-800' : 'border-slate-200'}`}>
+          <button
+            type="button"
+            disabled={running || checking}
+            onClick={() => void checkNow(true)}
+            className={`mr-auto inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold transition-all ${isDark ? 'bg-slate-800 text-slate-300 hover:bg-slate-700' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+              } disabled:opacity-50`}
+          >
+            <Icons.RefreshCw className={`h-3.5 w-3.5 ${checking ? 'animate-spin' : ''}`} />
+            {checking ? labels.checking : labels.checkNow}
+          </button>
           <button
             type="button"
             disabled={running}

@@ -13,6 +13,29 @@ interface LoginProps {
   };
 }
 
+/** Lockout (HTTP 429) text, localized to the panel language saved in this browser. */
+function lockoutMessage(errObj: any): string {
+  const vi = (() => {
+    try {
+      return localStorage.getItem('copanel_lang') === 'vi';
+    } catch {
+      return false;
+    }
+  })();
+  const rawMinutes = Number(errObj?.details?.retry_after_minutes);
+  const minutes = Number.isFinite(rawMinutes) && rawMinutes > 0 ? Math.ceil(rawMinutes) : null;
+  const ipBurst = errObj?.details?.reason === 'ip_burst';
+  if (vi) {
+    const wait = minutes ? `khoảng ${minutes} phút` : 'vài phút';
+    return ipBurst
+      ? `Có quá nhiều lần đăng nhập sai từ địa chỉ của bạn. Vui lòng thử lại sau ${wait}.`
+      : `Tài khoản tạm thời bị khóa do đăng nhập sai quá nhiều lần. Vui lòng thử lại sau ${wait}.`;
+  }
+  if (typeof errObj?.message === 'string' && errObj.message.trim()) return errObj.message;
+  const wait = minutes ? `about ${minutes} minute${minutes === 1 ? '' : 's'}` : 'a few minutes';
+  return `This account is temporarily locked due to too many failed login attempts. Please try again in ${wait}.`;
+}
+
 export default function Login({ onLoginSuccess, branding }: LoginProps) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -64,6 +87,10 @@ export default function Login({ onLoginSuccess, branding }: LoginProps) {
         ) {
           setNeed2fa(true);
           setError('Enter the 6-digit code from your authenticator app.');
+        } else if (response.status === 429 || errObj?.code === 'RATE_LIMITED') {
+          // Temporary lockout: show the server's explanation (with the wait
+          // time) instead of letting it look like a wrong password.
+          setError(lockoutMessage(errObj));
         } else {
           setError(errObj?.message || errData.detail || 'Access denied. Invalid credentials.');
         }
