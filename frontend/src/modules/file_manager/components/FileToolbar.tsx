@@ -16,7 +16,7 @@ interface Props {
 
 /** Address row: history + up, editable breadcrumb path, filter box. */
 export default function FileToolbar({ fm, editPathSignal, focusFilterSignal, onCrumbDragOver, onCrumbDrop }: Props) {
-  const { isDark, tr, currentPath, canGoBack, canGoForward, filterQuery, setFilterQuery } = fm;
+  const { isDark, tr, currentPath, canGoBack, canGoForward, filterQuery, setFilterQuery, recursiveSearch, searchLoading } = fm;
   const filterRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -55,7 +55,11 @@ export default function FileToolbar({ fm, editPathSignal, focusFilterSignal, onC
           isDark ? 'border-slate-700 bg-slate-950/50' : 'border-slate-200 bg-slate-50',
         )}
       >
-        <Icons.Search className={cn('h-3.5 w-3.5 shrink-0', isDark ? 'text-slate-500' : 'text-slate-400')} />
+        {searchLoading ? (
+          <Icons.Loader className="h-3.5 w-3.5 shrink-0 animate-spin text-sky-500" />
+        ) : (
+          <Icons.Search className={cn('h-3.5 w-3.5 shrink-0', isDark ? 'text-slate-500' : 'text-slate-400')} />
+        )}
         <input
           ref={filterRef}
           data-testid="fm-filter"
@@ -68,7 +72,7 @@ export default function FileToolbar({ fm, editPathSignal, focusFilterSignal, onC
               (e.target as HTMLInputElement).blur();
             }
           }}
-          placeholder={tr.searchPlaceholder}
+          placeholder={recursiveSearch ? tr.searchSubfoldersPlaceholder : tr.searchPlaceholder}
           className={cn('w-full bg-transparent text-xs outline-none', isDark ? 'text-slate-200 placeholder:text-slate-600' : 'text-slate-800 placeholder:text-slate-400')}
         />
         {filterQuery && (
@@ -77,6 +81,28 @@ export default function FileToolbar({ fm, editPathSignal, focusFilterSignal, onC
           </button>
         )}
       </div>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={recursiveSearch}
+        data-testid="fm-recursive-toggle"
+        title={tr.includeSubfolders}
+        aria-label={tr.includeSubfolders}
+        onClick={() => fm.setRecursiveSearch(!recursiveSearch)}
+        className={cn(
+          'flex h-8 shrink-0 items-center gap-1.5 rounded-lg border px-2 text-[0.6875rem] font-semibold transition',
+          recursiveSearch
+            ? isDark
+              ? 'border-sky-500/50 bg-sky-500/15 text-sky-200'
+              : 'border-blue-300 bg-blue-50 text-blue-700'
+            : isDark
+              ? 'border-slate-700 text-slate-400 hover:bg-slate-800 hover:text-slate-200'
+              : 'border-slate-200 text-slate-500 hover:bg-slate-50 hover:text-slate-800',
+        )}
+      >
+        <Icons.FolderSearch className="h-3.5 w-3.5" />
+        <span className="hidden md:inline">{tr.includeSubfolders}</span>
+      </button>
     </div>
   );
 }

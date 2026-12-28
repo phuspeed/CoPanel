@@ -86,6 +86,22 @@ export default function FileContextMenu({ fm, menu, onClose, onUploadPicker }: P
         rows.push({ id: 'edit', label: tr.editFile, icon: <Icons.FileEdit className={ic} />, onClick: () => void fm.handleEditFile(item) });
       if (!item.is_dir) rows.push({ id: 'download', label: tr.downloadFile, icon: <Icons.Download className={ic} />, onClick: () => void fm.handleDownloadFile(item) });
     }
+    if (item.is_dir || fm.searchActive) {
+      rows.push({
+        id: 'open-new-tab',
+        label: tr.openInNewTab,
+        icon: <Icons.FolderPlus className={ic} />,
+        onClick: () => fm.openItemInNewTab(item),
+      });
+    }
+    if (fm.searchActive) {
+      rows.push({
+        id: 'open-parent',
+        label: tr.openParentFolder,
+        icon: <Icons.FolderInput className={ic} />,
+        onClick: () => fm.openParentFolder(item),
+      });
+    }
     rows.push(
       { id: 'cut', label: tr.cut, icon: <Icons.Scissors className={ic} />, hint: 'Ctrl+X', sep: rows.length > 0, onClick: () => fm.handleCut(multi ? undefined : item) },
       { id: 'copy', label: tr.copy, icon: <Icons.Copy className={ic} />, hint: 'Ctrl+C', onClick: () => fm.handleCopy(multi ? undefined : item) },

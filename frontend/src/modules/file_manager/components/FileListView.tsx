@@ -1,6 +1,7 @@
 import * as Icons from 'lucide-react';
 import { cn } from '../../../lib/utils';
 import { formatDate, formatSize } from '../utils';
+import type { SearchHit } from '../types';
 import type { FileManagerState } from '../hooks/useFileManager';
 import type { ItemInteractions } from '../hooks/useItemInteractions';
 import type { SortKey } from '../types';
@@ -39,6 +40,9 @@ export default function FileListView({ fm, ix }: { fm: FileManagerState; ix: Ite
             </button>
           </th>
           <SortHeader label={tr.name} k="name" fm={fm} />
+          {fm.searchActive && (
+            <th className={cn('hidden px-2 py-1.5 text-[0.6875rem] font-semibold sm:table-cell', isDark ? 'text-slate-400' : 'text-slate-500')}>{tr.location}</th>
+          )}
           <SortHeader label={tr.dateModified} k="modified" fm={fm} className="hidden w-40 md:table-cell" />
           <SortHeader label={tr.size} k="size" fm={fm} className="w-24 text-right" />
         </tr>
@@ -85,6 +89,21 @@ export default function FileListView({ fm, ix }: { fm: FileManagerState; ix: Ite
                   </span>
                 </div>
               </td>
+              {fm.searchActive && (
+                <td className={cn('hidden max-w-[220px] px-2 py-1.5 sm:table-cell', isDark ? 'text-slate-500' : 'text-slate-500')}>
+                  <button
+                    type="button"
+                    title={`${tr.openParentFolder}: ${(item as SearchHit).parent_dir || ''}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      fm.openParentFolder(item);
+                    }}
+                    className={cn('block max-w-full truncate text-left hover:underline', isDark ? 'hover:text-sky-300' : 'hover:text-blue-600')}
+                  >
+                    {(item as SearchHit).relative_path || item.path}
+                  </button>
+                </td>
+              )}
               <td className={cn('hidden px-2 py-1.5 md:table-cell', isDark ? 'text-slate-500' : 'text-slate-500')}>{formatDate(item.modified)}</td>
               <td className={cn('px-2 py-1.5 text-right font-mono tabular-nums', isDark ? 'text-slate-500' : 'text-slate-500')}>
                 {item.is_dir ? '' : formatSize(item.size)}
