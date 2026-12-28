@@ -2165,7 +2165,10 @@ copanel_nginx_user() {
 # a supplementary group (no new privileges).
 COPANEL_HTPASSWD_GROUP="copanel-nginx"
 
-copanel_nginx_conf_path() {
+# Main nginx.conf (the `user` directive lives here), NOT the CoPanel site vhost.
+# Must not be named copanel_nginx_conf_path: that function (above) returns the
+# site file, and bash silently lets a later definition override an earlier one.
+copanel_nginx_main_conf_path() {
     local conf
     if [[ -n "${COPANEL_TEST_NGINX_CONF:-}" ]]; then
         [[ -f "${COPANEL_TEST_NGINX_CONF}" ]] && printf '%s\n' "${COPANEL_TEST_NGINX_CONF}"
@@ -2209,7 +2212,7 @@ copanel_nginx_master_not_root() {
 # Returns 0 when nginx workers use copanel-nginx as their group.
 copanel_setup_nginx_only_group() {
     local conf directive lineno worker wgroup primary tmp name
-    conf="$(copanel_nginx_conf_path || true)"
+    conf="$(copanel_nginx_main_conf_path || true)"
     [[ -n "$conf" ]] || return 1
     directive="$(copanel_nginx_user_directive "$conf" || true)"
     if [[ -n "$directive" ]]; then
@@ -3502,6 +3505,13 @@ setup_nginx() {
     # Debian/Ubuntu: sites-available + sites-enabled.
     # Alma/RHEL/Rocky: nginx only includes /etc/nginx/conf.d/*.conf.
     NGINX_CONF="$(copanel_nginx_conf_path)"
+    # Safety guard: never write the CoPanel vhost (starts with `upstream`) into
+    # the main nginx.conf. 1.1.23 did exactly that because a duplicate function
+    # name overrode copanel_nginx_conf_path.
+    if [[ -z "$NGINX_CONF" || "$(basename "$NGINX_CONF")" == "nginx.conf" ]]; then
+        log_error "Refusing to write the CoPanel nginx site to '${NGINX_CONF:-<empty>}': expected a site file such as /etc/nginx/sites-available/copanel or /etc/nginx/conf.d/copanel.conf."
+        exit 1
+    fi
     if [[ "$NGINX_CONF" == /etc/nginx/sites-available/* ]]; then
         NGINX_ENABLED="/etc/nginx/sites-enabled/copanel"
         mkdir -p /etc/nginx/sites-available /etc/nginx/sites-enabled
