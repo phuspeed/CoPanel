@@ -281,9 +281,12 @@ def list_audit(
 # ----- Observability ------------------------------------------------------
 
 @router.get("/panel-update/check")
-def check_panel_update(user: Dict[str, Any] = Depends(require_admin)) -> Dict[str, Any]:
-    """Compare local VERSION with GitHub main (superadmin only)."""
-    return ok(panel_update.check_for_update())
+def check_panel_update(
+    force: bool = Query(False, description="Bypass the 1-hour in-memory cache and re-check GitHub."),
+    user: Dict[str, Any] = Depends(require_admin),
+) -> Dict[str, Any]:
+    """Compare local VERSION with the latest GitHub release (superadmin only)."""
+    return ok(panel_update.check_for_update(force=force))
 
 
 @router.post("/panel-update/run")

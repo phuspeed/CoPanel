@@ -56,16 +56,37 @@ def _attempt_keys(ip: str, username: str) -> List[str]:
     return [_ip_attempt_key(ip), _user_attempt_key(username)]
 
 
+def _valid_ip(value: str) -> Optional[str]:
+    """Return a normalized IP string, or None when ``value`` is not an IP."""
+    import ipaddress
+
+    candidate = (value or "").strip()
+    if candidate.startswith("[") and "]" in candidate:
+        candidate = candidate[1 : candidate.index("]")]
+    try:
+        return str(ipaddress.ip_address(candidate))
+    except ValueError:
+        return None
+
+
 def _client_ip(request: Request) -> str:
-    """Peer address. Trust forwarding headers only from the local nginx proxy."""
+    """Peer address. Trust forwarding headers only from the local nginx proxy.
+
+    nginx sets ``X-Real-IP`` to ``$remote_addr`` (overwriting anything the
+    client sent), while ``X-Forwarded-For`` is *appended* to, so its first
+    entry can be spoofed by the client. Prefer ``X-Real-IP`` and fall back to
+    the last ``X-Forwarded-For`` hop (the one nginx appended).
+    """
     peer = request.client.host if request.client and request.client.host else "unknown"
     if peer in {"127.0.0.1", "::1", "localhost"}:
-        forwarded = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
-        if forwarded:
-            return forwarded[:128]
-        real_ip = (request.headers.get("x-real-ip") or "").strip()
+        real_ip = _valid_ip(request.headers.get("x-real-ip") or "")
         if real_ip:
-            return real_ip[:128]
+            return real_ip
+        hops = [h for h in (request.headers.get("x-forwarded-for") or "").split(",") if h.strip()]
+        if hops:
+            forwarded = _valid_ip(hops[-1])
+            if forwarded:
+                return forwarded
     return peer
 
 
@@ -109,13 +130,74 @@ def _clear_login_failures(ip: str, username: str) -> None:
         _login_failures.pop(_user_attempt_key(username), None)
 
 
+def _lockout_retry_after(username: str) -> int:
+    """Seconds until the username lockout lifts (oldest counted failure ages out)."""
+    now = time.monotonic()
+    user_key = _user_attempt_key(username)
+    with _login_lock:
+        stamps = sorted(_prune_attempts(now, _login_failures.get(user_key, [])))
+    if len(stamps) < _LOGIN_MAX_FAILURES:
+        return 0
+    # Once the failure at this index expires, fewer than the max remain.
+    expires_at = stamps[len(stamps) - _LOGIN_MAX_FAILURES] + _LOGIN_WINDOW_SEC
+    return max(1, int(expires_at - now + 0.999))
+
+
+def _ip_burst_retry_after(ip: str) -> int:
+    now = time.monotonic()
+    ip_key = _ip_attempt_key(ip)
+    with _login_lock:
+        stamps = sorted(s for s in _login_failures.get(ip_key, []) if now - s < _IP_BURST_WINDOW_SEC)
+    if len(stamps) < _IP_BURST_MAX_FAILURES:
+        return 0
+    expires_at = stamps[len(stamps) - _IP_BURST_MAX_FAILURES] + _IP_BURST_WINDOW_SEC
+    return max(1, int(expires_at - now + 0.999))
+
+
+def _minutes_phrase(seconds: int) -> str:
+    minutes = max(1, -(-int(seconds) // 60))
+    return f"{minutes} minute" if minutes == 1 else f"{minutes} minutes"
+
+
+def _lockout_error(seconds: int, *, ip_burst: bool = False) -> ApiError:
+    wait = _minutes_phrase(seconds)
+    if ip_burst:
+        message = (
+            "Too many failed login attempts from your address. "
+            f"Please try again in about {wait}."
+        )
+        reason = "ip_burst"
+    else:
+        message = (
+            "This account is temporarily locked due to too many failed login attempts. "
+            f"Please try again in about {wait}."
+        )
+        reason = "account_locked"
+    return ApiError(
+        "RATE_LIMITED",
+        message,
+        http_status=429,
+        details={
+            "reason": reason,
+            "retry_after_seconds": int(seconds),
+            "retry_after_minutes": max(1, -(-int(seconds) // 60)),
+        },
+    )
+
+
 def _enforce_login_rate_limit(ip: str, username: str) -> None:
     if _login_is_limited(ip, username):
-        raise ApiError(
-            "RATE_LIMITED",
-            "Too many login attempts. Try again later.",
-            http_status=429,
+        retry_after = _lockout_retry_after(username)
+        record_audit(
+            "auth.login.locked",
+            module="auth",
+            target=username,
+            actor=username,
+            status="error",
+            ip=ip,
+            meta={"retry_after_seconds": retry_after},
         )
+        raise _lockout_error(retry_after)
 
 
 def _require_json_login(request: Request) -> None:
@@ -193,13 +275,10 @@ def login(req: LoginRequest, request: Request) -> Dict[str, Any]:
             target=req.username,
             actor=req.username,
             status="error",
+            ip=client_ip,
         )
         if _ip_burst_limited(client_ip):
-            raise ApiError(
-                "RATE_LIMITED",
-                "Too many login attempts. Try again later.",
-                http_status=429,
-            )
+            raise _lockout_error(_ip_burst_retry_after(client_ip), ip_burst=True)
         raise ApiError("INVALID_CREDENTIALS", "Incorrect username or password.", http_status=401)
 
     if user.get("totp_enabled"):
@@ -220,6 +299,7 @@ def login(req: LoginRequest, request: Request) -> Dict[str, Any]:
                 target=req.username,
                 actor=req.username,
                 status="error",
+                ip=client_ip,
                 meta={"reason": "totp"},
             )
             _record_login_failure(client_ip, req.username)
@@ -243,6 +323,7 @@ def login(req: LoginRequest, request: Request) -> Dict[str, Any]:
         target=user["username"],
         actor=user["username"],
         actor_id=user["id"],
+        ip=client_ip,
     )
     return {
         "status": "success",

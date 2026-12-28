@@ -31,6 +31,7 @@ export function usePanelUpdate(isSuperAdmin: boolean) {
   const [success, setSuccess] = useState(false);
   const [failed, setFailed] = useState(false);
   const [restarting, setRestarting] = useState(false);
+  const [checking, setChecking] = useState(false);
   const runningRef = useRef(false);
   runningRef.current = running;
 
@@ -57,6 +58,25 @@ export function usePanelUpdate(isSuperAdmin: boolean) {
     const id = window.setInterval(check, CHECK_INTERVAL_MS);
     return () => window.clearInterval(id);
   }, [isSuperAdmin]);
+
+  /** Re-check GitHub now. ``force`` bypasses the server's 1-hour cache. */
+  const checkNow = useCallback(async (force = true) => {
+    const token = localStorage.getItem('copanel_token');
+    if (!token) return;
+    setChecking(true);
+    try {
+      const res = await fetch(`/api/platform/panel-update/check${force ? '?force=true' : ''}`, {
+        headers: { Authorization: `Bearer ${token}` },
+        cache: 'no-store',
+      });
+      const body = await res.json().catch(() => null);
+      if (body?.status === 'success' && body.data) setInfo(body.data);
+    } catch {
+      /* keep the previous result */
+    } finally {
+      setChecking(false);
+    }
+  }, []);
 
   const pollingRef = useRef(false);
 
@@ -213,6 +233,8 @@ export function usePanelUpdate(isSuperAdmin: boolean) {
     info,
     updateAvailable,
     modalOpen,
+    checking,
+    checkNow,
     openModal,
     closeModal,
     running,
