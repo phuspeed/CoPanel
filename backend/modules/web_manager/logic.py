@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from passlib.hash import apr_md5_crypt
+from core.nginx_htpasswd import hash_htpasswd_password
 
 from core import sysexec
 
@@ -162,7 +162,7 @@ def write_site_htpasswd(filename: str, username: str, password: str) -> str:
     from core.nginx_htpasswd import write_htpasswd_text
 
     path = site_htpasswd_path(filename)
-    write_htpasswd_text(path, f"{username}:{apr_md5_crypt.hash(password)}\n")
+    write_htpasswd_text(path, f"{username}:{hash_htpasswd_password(password)}\n")
     return str(path).replace("\\", "/")
 
 

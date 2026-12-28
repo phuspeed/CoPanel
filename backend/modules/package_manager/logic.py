@@ -378,6 +378,22 @@ def _remove_npm_global(packages: List[str]) -> None:
     _run_with_optional_sudo([npm, "uninstall", "-g"] + packages, check=False)
 
 
+def _pm2_call(pm2: Optional[str], *args: str, check: bool) -> None:
+    if not pm2:
+        return
+    argv = _pm2_argv(pm2, *args)
+    if argv is None:
+        return
+    _run_with_optional_sudo(argv, check=check)
+
+
+def _pm2_argv(pm2: str, *args: str) -> Optional[List[str]]:
+    """pm2 argv honouring optional COPANEL_PM2_USER (default: root PM2)."""
+    from modules.system_monitor.logic import pm2_command
+
+    return pm2_command(list(args), pm2_bin=pm2)
+
+
 def _pm2_bin() -> Optional[str]:
     return shutil.which("pm2")
 
@@ -431,7 +447,7 @@ def install_package(pkg_id: str) -> Dict[str, Any]:
             _install_npm_global(npm_pkgs)
             if pkg_id == "pm2" and _pm2_bin():
                 # Best-effort: prepare daemon so System Monitor can list apps
-                _run_with_optional_sudo([_pm2_bin(), "ping"], check=False)
+                _pm2_call(_pm2_bin(), "ping", check=False)
             target_pkg["status"] = "running"
             save_packages(packages)
             return target_pkg
@@ -471,9 +487,9 @@ def restart_package(pkg_id: str) -> Dict[str, Any]:
                 if pm2:
                     # Start/restart all managed apps (also used for "Start")
                     try:
-                        _run_with_optional_sudo([pm2, "restart", "all"], check=True)
+                        _pm2_call(pm2, "restart", "all", check=True)
                     except Exception:
-                        _run_with_optional_sudo([pm2, "resurrect"], check=False)
+                        _pm2_call(pm2, "resurrect", check=False)
             else:
                 svc = _service_name(target_pkg)
                 if svc:
@@ -496,7 +512,7 @@ def stop_package(pkg_id: str) -> Dict[str, Any]:
             if pkg_id == "pm2":
                 pm2 = _pm2_bin()
                 if pm2:
-                    _run_with_optional_sudo([pm2, "stop", "all"], check=False)
+                    _pm2_call(pm2, "stop", "all", check=False)
             else:
                 svc = _service_name(target_pkg)
                 if svc:
@@ -520,7 +536,7 @@ def remove_package(pkg_id: str) -> Dict[str, Any]:
             if pkg_id == "pm2":
                 pm2 = _pm2_bin()
                 if pm2:
-                    _run_with_optional_sudo([pm2, "kill"], check=False)
+                    _pm2_call(pm2, "kill", check=False)
                 npm_pkgs = list(target_pkg.get("npm_packages") or ["pm2"])
                 _remove_npm_global(npm_pkgs)
             else:

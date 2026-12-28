@@ -51,6 +51,9 @@ def test_secure_htpasswd_file_sets_0640_and_chowns(tmp_path, monkeypatch):
     cfg.chmod(0o700)
 
     chowned = []
+    # Host nginx.conf may already use the copanel-nginx worker group; pin fallback.
+    monkeypatch.setattr(ht, "nginx_worker_group_is_dedicated", lambda nginx_conf=None: False)
+    monkeypatch.setattr(ht, "ensure_nginx_only_group", lambda nginx_conf=None: False)
     monkeypatch.setattr(ht, "detect_nginx_user", lambda nginx_conf=None: "www-data")
     monkeypatch.setattr(
         ht.shutil,
@@ -130,7 +133,7 @@ def test_panel_settings_writer_sets_htpasswd_mode(tmp_path, monkeypatch):
     out = panel_logic._write_nginx_htpasswd("copanel", "test-pass")
     assert Path(out) == path
     assert path.is_file()
-    assert path.read_text(encoding="utf-8").startswith("copanel:$apr1$")
+    assert path.read_text(encoding="utf-8").startswith("copanel:$2y$")
     assert _mode(path) == 0o640
     assert _mode(tmp_path) == 0o711
 
