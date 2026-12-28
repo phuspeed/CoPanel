@@ -197,11 +197,21 @@ export function useFileManager() {
   const [previewPath, setPreviewPath] = useState<string | null>(null);
 
   const bookmarkPathSet = useMemo(() => new Set(bookmarks.map((b) => b.path)), [bookmarks]);
+  const expectDefaultRef = useRef(false);
   const fetchGenRef = useRef(0);
+  /** Per-tab listing cache (memory only, never persisted). */
+  const tabCacheRef = useRef<Map<string, { path: string; items: FileItem[]; loaded: boolean; error: string | null }>>(new Map());
+  const listAbortRef = useRef<AbortController | null>(null);
+  /** Default start folder resolved by the backend for an empty path (role dependent). */
+  const defaultPathRef = useRef('');
   const hydratedRef = useRef(false);
   const pendingRestoreRef = useRef<{ selected: string[]; query: string; recursive: boolean; keepMissing: boolean } | null>(null);
   const currentPathRef = useRef('');
   currentPathRef.current = currentPath;
+  const filesRef = useRef<FileItem[]>(files);
+  filesRef.current = files;
+  const errorRef = useRef<string | null>(error);
+  errorRef.current = error;
 
   const setViewMode = useCallback((m: ViewMode) => {
     setViewModeState(m);
@@ -215,6 +225,11 @@ export function useFileManager() {
   const applyListing = useCallback((data: { path?: string; files?: FileItem[] }, recordHistory: boolean) => {
     const resolved = data.path || '';
     const changedDir = resolved !== currentPathRef.current;
+    if (expectDefaultRef.current) {
+      expectDefaultRef.current = false;
+      if (resolved) defaultPathRef.current = resolved;
+    }
+    tabCacheRef.current.set(activeTabIdRef.current, { path: resolved, items: data.files || [], loaded: true, error: null });
     const restore = pendingRestoreRef.current;
     pendingRestoreRef.current = null;
     hydratedRef.current = true;
@@ -250,9 +265,18 @@ export function useFileManager() {
     }
   }, []);
 
+  const abortListRequest = useCallback(() => {
+    listAbortRef.current?.abort();
+    listAbortRef.current = null;
+  }, []);
+
   const fetchPath = useCallback(
     async (path: string = '', recordHistory = false, opts: { mustExist?: boolean; fallbackDefault?: boolean } = {}) => {
+      abortListRequest();
+      const ctrl = new AbortController();
+      listAbortRef.current = ctrl;
       const gen = ++fetchGenRef.current;
+      if (!path) expectDefaultRef.current = true;
       setLoading(true);
       setError(null);
       try {
@@ -260,7 +284,7 @@ export function useFileManager() {
         if (path) qs.set('path', path);
         if (opts.mustExist) qs.set('must_exist', '1');
         const q = qs.toString();
-        const response = await fetch(`/api/file_manager/list${q ? `?${q}` : ''}`, { headers: getAuthHeader() });
+        const response = await fetch(`/api/file_manager/list${q ? `?${q}` : ''}`, { headers: getAuthHeader(), signal: ctrl.signal });
         if (!response.ok) {
           const data = await response.json();
           throw new Error(apiErrorMessage(data, 'Failed to list directory'));
@@ -269,7 +293,7 @@ export function useFileManager() {
         if (gen !== fetchGenRef.current) return;
         applyListing(data, recordHistory);
       } catch (err) {
-        if (gen !== fetchGenRef.current) return;
+        if (gen !== fetchGenRef.current || ctrl.signal.aborted) return;
         if (opts.fallbackDefault && path) {
           pendingRestoreRef.current = null;
           historyRef.current = [];
@@ -279,34 +303,53 @@ export function useFileManager() {
         }
         pendingRestoreRef.current = null;
         hydratedRef.current = true;
-        setError(err instanceof Error ? err.message : 'Unknown error');
+        const message = err instanceof Error ? err.message : 'Unknown error';
+        setError(message);
+        tabCacheRef.current.set(activeTabIdRef.current, { path, items: [], loaded: false, error: message });
       } finally {
         if (gen === fetchGenRef.current) setLoading(false);
+        if (listAbortRef.current === ctrl) listAbortRef.current = null;
       }
     },
-    [applyListing],
+    [applyListing, abortListRequest],
   );
+
+  /** Mark cached listings of other tabs stale when they show one of these folders. */
+  const invalidateTabsFor = useCallback((paths: string[]) => {
+    const norm = (p: string) => p.replace(/[\\/]+$/, '') || '/';
+    const targets = new Set(paths.filter(Boolean).map(norm));
+    if (!targets.size) return;
+    for (const [id, c] of tabCacheRef.current) {
+      if (id === activeTabIdRef.current) continue;
+      if (targets.has(norm(c.path))) c.loaded = false;
+    }
+  }, []);
 
   const reload = useCallback(() => {
     setFsVersion((v) => v + 1);
+    invalidateTabsFor([currentPathRef.current]);
     return fetchPath(currentPathRef.current, false);
-  }, [fetchPath]);
+  }, [fetchPath, invalidateTabsFor]);
 
   const navigateToTyped = useCallback(
     async (input: string): Promise<boolean> => {
       const target = resolveTypedPath(input, currentPath);
       if (!target) return false;
+      abortListRequest();
+      const ctrl = new AbortController();
+      listAbortRef.current = ctrl;
       const gen = ++fetchGenRef.current;
       setLoading(true);
       try {
         const url = `/api/file_manager/list?path=${encodeURIComponent(target)}&must_exist=1`;
-        const response = await fetch(url, { headers: getAuthHeader() });
+        const response = await fetch(url, { headers: getAuthHeader(), signal: ctrl.signal });
         let data: { path?: string; files?: FileItem[]; detail?: unknown; is_dir?: boolean } = {};
         try {
           data = await response.json();
         } catch {
           /* non-JSON error body */
         }
+        if (gen !== fetchGenRef.current || ctrl.signal.aborted) return false;
         if (!response.ok || data.is_dir === false) {
           const title =
             response.status === 404 || data.is_dir === false
@@ -323,6 +366,7 @@ export function useFileManager() {
         applyListing(data, true);
         return true;
       } catch (err) {
+        if (gen !== fetchGenRef.current || ctrl.signal.aborted) return false;
         toast(tr.pathOpenFailed, {
           level: 'error',
           body: `${target} — ${err instanceof Error ? err.message : 'Unknown error'}`,
@@ -330,10 +374,10 @@ export function useFileManager() {
         });
         return false;
       } finally {
-        setLoading(false);
+        if (gen === fetchGenRef.current) setLoading(false);
       }
     },
-    [applyListing, currentPath, tr],
+    [applyListing, abortListRequest, currentPath, tr],
   );
 
   useEffect(() => {
@@ -678,6 +722,7 @@ export function useFileManager() {
           body: skipped ? tr.skippedCount(skipped) : targetDir,
           module: 'file_manager',
         });
+        invalidateTabsFor([targetDir, ...(mode === 'move' ? sources.map((p) => parentDir(p)) : [])]);
         void reload();
         return true;
       } catch (err) {
@@ -686,7 +731,7 @@ export function useFileManager() {
         return false;
       }
     },
-    [askConflict, fileByPath, notifyError, reload, tr],
+    [askConflict, fileByPath, invalidateTabsFor, notifyError, reload, tr],
   );
 
   const handleCut = (item?: FileItem) => {
@@ -782,6 +827,7 @@ export function useFileManager() {
       }
     } finally {
       runningRef.current = false;
+      invalidateTabsFor(uploadsRef.current.map((t) => t.destDir));
       void reload();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -956,6 +1002,7 @@ export function useFileManager() {
     if (!zipPath || !extractTargetDir) return;
     try {
       await postJson('/api/file_manager/extract', { archive_path: zipPath, target_dir: extractTargetDir });
+      invalidateTabsFor([extractTargetDir]);
       setExtractModalOpen(false);
       void reload();
     } catch (err) {
@@ -1086,21 +1133,50 @@ export function useFileManager() {
 
   const activateTab = useCallback(
     (tab: FmTab) => {
+      abortListRequest();
+      fetchGenRef.current += 1;
       activeTabIdRef.current = tab.id;
       setActiveTabId(tab.id);
       historyRef.current = tab.history.length ? [...tab.history] : tab.path ? [tab.path] : [];
       historyIndexRef.current = historyRef.current.length ? Math.max(0, Math.min(historyRef.current.length - 1, tab.historyIndex)) : 0;
       setHistoryTick((t) => t + 1);
+      setSearchResults(null);
+      anchorRef.current = null;
+      setFocusPath(null);
+
+      const cached = tabCacheRef.current.get(tab.id);
+      if (cached && cached.loaded) {
+        // Instant switch: show this tab's own listing, no network request.
+        pendingRestoreRef.current = null;
+        hydratedRef.current = true;
+        setCurrentPath(cached.path || tab.path);
+        setFiles(cached.items);
+        setError(null);
+        setLoading(false);
+        const names = new Set(cached.items.map((f) => f.path));
+        const keepMissing = tab.recursiveSearch && !!tab.searchQuery.trim();
+        setSelectedPaths(tab.selectedItems.filter((p) => names.has(p) || keepMissing));
+        setFilterQuery(tab.searchQuery);
+        setRecursiveSearch(tab.recursiveSearch);
+        return;
+      }
+
+      // Not loaded yet (new tab, restored tab, or invalidated): never keep the previous tab's files.
+      setFiles([]);
+      setSelectedPaths([]);
+      setError(null);
+      setCurrentPath(tab.path || defaultPathRef.current);
+      setFilterQuery(tab.searchQuery);
+      setRecursiveSearch(tab.recursiveSearch);
       pendingRestoreRef.current = {
         selected: tab.selectedItems,
         query: tab.searchQuery,
         recursive: tab.recursiveSearch,
         keepMissing: tab.recursiveSearch && !!tab.searchQuery.trim(),
       };
-      setSearchResults(null);
       void fetchPath(tab.path, false, { mustExist: !!tab.path, fallbackDefault: !!tab.path });
     },
-    [fetchPath],
+    [abortListRequest, fetchPath],
   );
 
   const switchTab = useCallback(
@@ -1125,7 +1201,9 @@ export function useFileManager() {
         return;
       }
       const snap = snapshotActive();
-      const target = path ?? currentPathRef.current;
+      // No path: the + button opens the default start folder. Callers that pass a
+      // path (Duplicate tab, Open in new tab) keep that folder.
+      const target = path ?? '';
       const tab = makeTab(target);
       const base = tabsRef.current.map((t) => (snap && t.id === snap.id ? snap : t));
       const at = base.findIndex((t) => t.id === activeTabIdRef.current);
@@ -1146,6 +1224,7 @@ export function useFileManager() {
       const snap = snapshotActive();
       const saved = list.map((t) => (snap && t.id === snap.id ? snap : t));
       const next = saved.filter((t) => t.id !== id);
+      tabCacheRef.current.delete(id);
       tabsRef.current = next;
       setTabs(next);
       if (id !== activeTabIdRef.current) return;
