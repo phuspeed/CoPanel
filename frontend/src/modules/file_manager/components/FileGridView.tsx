@@ -1,6 +1,7 @@
 import { cn } from '../../../lib/utils';
 import { formatSize } from '../utils';
 import type { FileManagerState } from '../hooks/useFileManager';
+import type { SearchHit } from '../types';
 import type { ItemInteractions } from '../hooks/useItemInteractions';
 import { FileThumb } from './FileIcon';
 
@@ -37,6 +38,14 @@ export default function FileGridView({ fm, ix }: { fm: FileManagerState; ix: Ite
               {item.name}
             </span>
             {!item.is_dir && <span className={cn('text-[0.5625rem] font-mono', isDark ? 'text-slate-500' : 'text-slate-400')}>{formatSize(item.size)}</span>}
+            {fm.searchActive && (
+              <span
+                className={cn('line-clamp-1 w-full break-all text-[0.5625rem]', isDark ? 'text-slate-500' : 'text-slate-400')}
+                title={(item as SearchHit).relative_path || item.path}
+              >
+                {(item as SearchHit).relative_path || item.path}
+              </span>
+            )}
           </div>
         );
       })}

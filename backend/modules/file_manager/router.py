@@ -6,6 +6,11 @@ Includes full system access for SuperAdmins and isolated sandbox for regular Use
 import os
 import json
 import shutil
+import asyncio
+import fnmatch
+import re
+import stat
+import time
 from pathlib import Path
 from typing import List, Dict, Any, Optional
 from fastapi import APIRouter, HTTPException, Query, Depends
@@ -1088,6 +1093,256 @@ async def upload_file(
             "status": "success",
             "path": file_path,
             "message": f"File '{filename}' uploaded successfully."
+        }
+    except Exception as e:
+        raise _fs_error(e)
+
+
+# ---- recursive search -------------------------------------------------------
+
+SEARCH_DEFAULT_MAX_RESULTS = 200
+SEARCH_MAX_RESULTS_CAP = 500
+SEARCH_DEFAULT_MAX_DEPTH = 8
+SEARCH_MAX_DEPTH_CAP = 15
+SEARCH_TIME_BUDGET_SEC = 5.0
+SEARCH_MAX_QUERY_LEN = 200
+# Pseudo filesystems skipped when the search starts at the filesystem root.
+PSEUDO_FS_AT_ROOT = frozenset({"proc", "sys", "dev"})
+
+
+def _search_matcher(query: str):
+    """Case-insensitive substring match, or glob match when the query has * or ?."""
+    needle = query.casefold()
+    if "*" in query or "?" in query:
+        rx = re.compile(fnmatch.translate(needle))
+        return lambda name: rx.match(name.casefold()) is not None
+    return lambda name: needle in name.casefold()
+
+
+def _clamp(value: Optional[int], default: int, cap: int, minimum: int = 1) -> int:
+    if value is None:
+        return default
+    try:
+        v = int(value)
+    except (TypeError, ValueError):
+        return default
+    return max(minimum, min(cap, v))
+
+
+def _rel_depth(rel: str) -> int:
+    rel = rel.replace("\\", "/").strip("/")
+    if rel in ("", "."):
+        return 0
+    return rel.count("/") + 1
+
+
+def _result_item(root: str, parent: str, name: str, lst: os.stat_result, target: os.stat_result) -> Dict[str, Any]:
+    full = os.path.abspath(os.path.join(parent, name))
+    rel = os.path.relpath(full, root).replace(os.sep, "/")
+    return {
+        "name": name,
+        "path": full,
+        "relative_path": rel,
+        "parent_dir": os.path.dirname(full),
+        "is_dir": stat.S_ISDIR(target.st_mode),
+        "is_symlink": stat.S_ISLNK(lst.st_mode),
+        "size": target.st_size,
+        "modified": target.st_mtime,
+        "mtime": target.st_mtime,
+        "permissions": stat.filemode(lst.st_mode),
+    }
+
+
+class _SearchState:
+    def __init__(self, matcher, max_results: int, deadline: float) -> None:
+        self.matcher = matcher
+        self.max_results = max_results
+        self.deadline = deadline
+        self.results: List[Dict[str, Any]] = []
+        self.truncated = False
+        self.stop = False
+
+    def timed_out(self) -> bool:
+        if time.monotonic() > self.deadline:
+            self.truncated = True
+            self.stop = True
+            return True
+        return False
+
+    def add(self, item: Dict[str, Any]) -> None:
+        if len(self.results) >= self.max_results:
+            self.truncated = True
+            self.stop = True
+            return
+        self.results.append(item)
+
+
+def _search_plain(root: str, state: _SearchState, max_depth: int) -> None:
+    """Superadmin walk: never follows symlinks, skips pseudo and other filesystems."""
+    skip_pseudo = os.path.abspath(root) == os.sep
+    for dirpath, dirnames, filenames in os.walk(root, topdown=True, followlinks=False, onerror=lambda _e: None):
+        if state.timed_out():
+            return
+        rel = os.path.relpath(dirpath, root)
+        depth = _rel_depth(rel)
+        if depth >= max_depth:
+            # This directory is already at the deepest allowed level, so its
+            # children would be deeper than max_depth.
+            if dirnames or filenames:
+                state.truncated = True
+            dirnames[:] = []
+            continue
+        here = sorted(dirnames, key=str.lower) + sorted(filenames, key=str.lower)
+
+        descend: List[str] = []
+        for d in dirnames:
+            full = os.path.join(dirpath, d)
+            if skip_pseudo and depth == 0 and d in PSEUDO_FS_AT_ROOT:
+                continue
+            try:
+                lst = os.lstat(full)
+            except OSError:
+                continue
+            if stat.S_ISLNK(lst.st_mode):
+                continue
+            descend.append(d)
+        dirnames[:] = sorted(descend, key=str.lower)
+
+        for name in here:
+            if state.timed_out():
+                return
+            if not state.matcher(name):
+                continue
+            full = os.path.join(dirpath, name)
+            try:
+                lst = os.lstat(full)
+            except OSError:
+                continue
+            target = lst
+            if stat.S_ISLNK(lst.st_mode):
+                try:
+                    target = os.stat(full)
+                except OSError:
+                    target = lst
+            state.add(_result_item(root, dirpath, name, lst, target))
+            if state.stop:
+                return
+
+
+def _listdir_fd(dfd: int) -> List[str]:
+    try:
+        return os.listdir(dfd)
+    except OSError:
+        return []
+
+
+def _search_restricted(root: str, state: _SearchState, max_depth: int) -> None:
+    """Sandboxed walk through pinned directory fds (no symlink is ever followed)."""
+    with safe_fs.dir_fd(root) as root_fd:
+        for dirpath, dirnames, filenames, dfd in os.fwalk(
+            ".", topdown=True, dir_fd=root_fd, follow_symlinks=False, onerror=lambda _e: None
+        ):
+            if state.timed_out():
+                return
+            rel_dir = os.path.normpath(dirpath)
+            depth = _rel_depth(rel_dir)
+            parent = root if rel_dir == "." else os.path.join(root, rel_dir)
+            if depth >= max_depth:
+                if dirnames or filenames:
+                    state.truncated = True
+                dirnames[:] = []
+                continue
+
+            descend: List[str] = []
+            for d in dirnames:
+                try:
+                    lst = os.stat(d, dir_fd=dfd, follow_symlinks=False)
+                except OSError:
+                    continue
+                if stat.S_ISDIR(lst.st_mode):
+                    descend.append(d)
+            dirnames[:] = sorted(descend, key=str.lower)
+
+            for name in sorted(_listdir_fd(dfd), key=str.lower):
+                if state.timed_out():
+                    return
+                if not state.matcher(name):
+                    continue
+                try:
+                    lst = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+                except OSError:
+                    continue
+                state.add(_result_item(root, parent, name, lst, lst))
+                if state.stop:
+                    return
+
+
+def run_search(
+    root: str,
+    query: str,
+    restricted: bool,
+    max_results: int,
+    max_depth: int,
+    time_budget: float = SEARCH_TIME_BUDGET_SEC,
+) -> Dict[str, Any]:
+    state = _SearchState(_search_matcher(query), max_results, time.monotonic() + time_budget)
+    if restricted:
+        _search_restricted(root, state, max_depth)
+    else:
+        _search_plain(root, state, max_depth)
+    results = state.results
+    results.sort(key=lambda x: (not x["is_dir"], x["relative_path"].lower()))
+    return {"results": results, "truncated": state.truncated}
+
+
+@router.get("/search")
+async def search_files(
+    path: Optional[str] = Query(None),
+    q: str = Query("", max_length=SEARCH_MAX_QUERY_LEN),
+    recursive: bool = Query(True),
+    max_results: Optional[int] = Query(None),
+    max_depth: Optional[int] = Query(None),
+    user: Dict[str, Any] = Depends(get_current_user),
+) -> Dict[str, Any]:
+    """Search file and folder names below ``path``.
+
+    The root is validated with ``check_safe_path`` (sandboxed users cannot
+    search outside their permitted folders). Symlinks are never followed, so
+    symlink loops cannot trap the walk. ``max_depth`` (default 8, max 15),
+    ``max_results`` (default 200, max 500) and a short time budget bound the
+    work; ``truncated`` is true when any limit stopped the search early.
+    With ``recursive=false`` only the folder itself is searched.
+    """
+    try:
+        if "\x00" in (path or "") or "\x00" in q:
+            raise HTTPException(status_code=400, detail="Invalid path.")
+        root = check_safe_path(path, user)
+        restricted = _restricted(user)
+        if not os.path.exists(root):
+            raise HTTPException(status_code=404, detail="Path not found.")
+        if not os.path.isdir(root):
+            raise HTTPException(status_code=400, detail="Target path is not a directory.")
+        query = q.strip()
+        limit_results = _clamp(max_results, SEARCH_DEFAULT_MAX_RESULTS, SEARCH_MAX_RESULTS_CAP)
+        limit_depth = _clamp(max_depth, SEARCH_DEFAULT_MAX_DEPTH, SEARCH_MAX_DEPTH_CAP, minimum=0)
+        if not recursive:
+            limit_depth = 1
+        elif limit_depth < 1:
+            limit_depth = 1
+        if not query:
+            return {"status": "success", "path": root, "query": query, "results": [], "truncated": False}
+        found = await asyncio.to_thread(
+            run_search, root, query, restricted, limit_results, limit_depth, SEARCH_TIME_BUDGET_SEC
+        )
+        return {
+            "status": "success",
+            "path": root,
+            "query": query,
+            "recursive": recursive,
+            "max_results": limit_results,
+            "max_depth": limit_depth,
+            "results": found["results"],
+            "truncated": found["truncated"],
         }
     except Exception as e:
         raise _fs_error(e)

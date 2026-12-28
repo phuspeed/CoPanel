@@ -9,6 +9,7 @@ import { isTypingTarget } from '../utils';
 import FileModals from './FileModals';
 import FileSidebar from './FileSidebar';
 import FileToolbar from './FileToolbar';
+import FileTabBar from './FileTabBar';
 import FileCommandBar from './FileCommandBar';
 import FileGridView from './FileGridView';
 import FileListView from './FileListView';
@@ -191,11 +192,25 @@ export default function FileManagerShell({ fm }: { fm: FileManagerState }) {
           {tr.errorLoading} {error}
         </div>
       );
+    if (fm.searchActive && fm.searchError)
+      return (
+        <div className="m-3 flex gap-2 rounded-xl border border-red-500/30 bg-red-950/20 p-3 text-xs text-red-400">
+          <Icons.AlertCircle className="h-4 w-4 shrink-0" />
+          {fm.searchError}
+        </div>
+      );
+    if (fm.searchActive && fm.searchLoading && files.length === 0)
+      return (
+        <div className="flex h-full min-h-[200px] items-center justify-center gap-2 text-xs text-slate-500">
+          <Icons.Loader className="h-5 w-5 animate-spin text-sky-500" />
+          {tr.searching}
+        </div>
+      );
     if (files.length === 0)
       return (
         <div className={cn('flex h-full min-h-[220px] flex-col items-center justify-center gap-2 text-xs', isDark ? 'text-slate-500' : 'text-slate-400')}>
-          <Icons.FolderOpen className="h-10 w-10 opacity-40" />
-          {tr.noFiles}
+          {fm.searchActive ? <Icons.SearchX className="h-10 w-10 opacity-40" /> : <Icons.FolderOpen className="h-10 w-10 opacity-40" />}
+          {fm.searchActive ? tr.searchNoResults : tr.noFiles}
         </div>
       );
     return viewMode === 'grid' ? <FileGridView fm={fm} ix={ix} /> : <FileListView fm={fm} ix={ix} />;
@@ -227,6 +242,7 @@ export default function FileManagerShell({ fm }: { fm: FileManagerState }) {
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <ModuleSidebarLayout isDark={isDark} mobileTitle={tr.title} sidebar={<FileSidebar fm={fm} />}>
           <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
+            <FileTabBar fm={fm} />
             <FileToolbar fm={fm} editPathSignal={editPathSignal} focusFilterSignal={focusFilterSignal} onCrumbDragOver={crumbDragOver} onCrumbDrop={crumbDrop} />
             <FileCommandBar fm={fm} onUploadPicker={openUploadPicker} />
 
@@ -290,7 +306,24 @@ export default function FileManagerShell({ fm }: { fm: FileManagerState }) {
                 isDark ? 'border-slate-800 bg-slate-900/80 text-slate-500' : 'border-slate-200 bg-slate-50 text-slate-500',
               )}
             >
-              <span>{fm.filterQuery ? `${files.length} / ${tr.statusItems(allFilesCount)}` : tr.statusItems(allFilesCount)}</span>
+              <span>
+                {fm.searchActive
+                  ? tr.searchResultsCount(files.length)
+                  : fm.filterQuery
+                    ? `${files.length} / ${tr.statusItems(allFilesCount)}`
+                    : tr.statusItems(allFilesCount)}
+              </span>
+              {fm.searchActive && fm.searchTruncated && (
+                <span
+                  data-testid="fm-search-truncated"
+                  className={cn(
+                    'rounded-full border px-2 py-0.5 text-[0.625rem] font-semibold',
+                    isDark ? 'border-amber-700/60 bg-amber-950/40 text-amber-200' : 'border-amber-300 bg-amber-50 text-amber-800',
+                  )}
+                >
+                  {tr.searchTruncated}
+                </span>
+              )}
               {selectedPaths.length > 0 && <span className={isDark ? 'text-sky-300' : 'text-blue-600'}>{tr.statusSelected(selectedPaths.length, selectedSize)}</span>}
               <span className="ml-auto hidden truncate lg:inline" title={tr.keyboardHint}>
                 {tr.keyboardHint}

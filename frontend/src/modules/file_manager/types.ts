@@ -58,3 +58,21 @@ export interface UploadEntry {
   file: File;
   relPath?: string;
 }
+
+/** One File Manager tab. Clipboard is shared across tabs, everything else is per tab. */
+export interface FmTab {
+  id: string;
+  path: string;
+  history: string[];
+  historyIndex: number;
+  searchQuery: string;
+  recursiveSearch: boolean;
+  selectedItems: string[];
+  label: string;
+}
+
+/** A recursive search hit (same shape as a listing item plus location info). */
+export interface SearchHit extends FileItem {
+  relative_path: string;
+  parent_dir: string;
+}

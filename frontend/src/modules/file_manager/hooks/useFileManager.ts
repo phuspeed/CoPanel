@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   BookmarkEntry,
   ClipboardState,
+  FmTab,
+  SearchHit,
   ConflictPolicy,
   ConflictRequest,
   CreateType,
@@ -34,6 +36,63 @@ import { useIsWindowedModule } from '../../../core/shell/WindowViewportContext';
 
 /** Text files above this size ask before opening in the editor. */
 const EDITOR_SOFT_LIMIT = 2 * 1024 * 1024;
+const TABS_KEY = 'copanel_fm_tabs';
+const MAX_TABS = 20;
+const SEARCH_DEBOUNCE_MS = 300;
+
+function tabLabel(path: string): string {
+  if (!path) return '/';
+  const norm = path.replace(/[\\/]+$/, '');
+  if (!norm || /^[A-Za-z]:$/.test(norm)) return path.startsWith('/') || !norm ? '/' : `${norm}\\`;
+  return baseName(path) || path;
+}
+
+function makeTab(path = ''): FmTab {
+  return {
+    id: newId(),
+    path,
+    history: path ? [path] : [],
+    historyIndex: 0,
+    searchQuery: '',
+    recursiveSearch: false,
+    selectedItems: [],
+    label: tabLabel(path),
+  };
+}
+
+function readSavedTabs(): { tabs: FmTab[]; activeId: string } | null {
+  try {
+    const raw = sessionStorage.getItem(TABS_KEY);
+    if (!raw) return null;
+    const data = JSON.parse(raw) as { tabs?: unknown; activeId?: unknown };
+    if (!Array.isArray(data.tabs) || data.tabs.length === 0) return null;
+    const tabs: FmTab[] = [];
+    for (const t of data.tabs.slice(0, MAX_TABS)) {
+      if (!t || typeof t !== 'object') continue;
+      const o = t as Partial<FmTab>;
+      if (typeof o.id !== 'string' || typeof o.path !== 'string') continue;
+      const history = Array.isArray(o.history) ? o.history.filter((h): h is string => typeof h === 'string').slice(-100) : [];
+      let idx = typeof o.historyIndex === 'number' ? o.historyIndex : history.length - 1;
+      if (history.length === 0) idx = 0;
+      idx = Math.max(0, Math.min(history.length - 1, idx));
+      tabs.push({
+        id: o.id,
+        path: o.path,
+        history,
+        historyIndex: idx,
+        searchQuery: typeof o.searchQuery === 'string' ? o.searchQuery : '',
+        recursiveSearch: o.recursiveSearch === true,
+        selectedItems: Array.isArray(o.selectedItems) ? o.selectedItems.filter((x): x is string => typeof x === 'string') : [],
+        label: tabLabel(o.path),
+      });
+    }
+    if (!tabs.length) return null;
+    const activeId = typeof data.activeId === 'string' && tabs.some((t) => t.id === data.activeId) ? data.activeId : tabs[0].id;
+    return { tabs, activeId };
+  } catch {
+    return null;
+  }
+}
 
 interface PendingConflict extends ConflictRequest {
   resolve: (policy: ConflictPolicy | null) => void;
@@ -88,7 +147,23 @@ export function useFileManager() {
     if (saved === 'grid' || saved === 'list') return saved;
     return windowed ? 'grid' : 'list';
   });
-  const [filterQuery, setFilterQuery] = useState('');
+  const bootTabsRef = useRef<FmTab[] | null>(null);
+  const savedTabsRef = useRef<{ tabs: FmTab[]; activeId: string } | null | undefined>(undefined);
+  if (savedTabsRef.current === undefined) savedTabsRef.current = readSavedTabs();
+  if (bootTabsRef.current === null) bootTabsRef.current = savedTabsRef.current?.tabs ?? [makeTab()];
+  const initialTab = savedTabsRef.current
+    ? savedTabsRef.current.tabs.find((t) => t.id === savedTabsRef.current!.activeId) ?? savedTabsRef.current.tabs[0]
+    : null;
+  const [tabs, setTabs] = useState<FmTab[]>(() => bootTabsRef.current ?? [makeTab()]);
+  const [activeTabId, setActiveTabId] = useState<string>(() => initialTab?.id ?? bootTabsRef.current![0].id);
+  const activeTabIdRef = useRef('');
+  activeTabIdRef.current = activeTabId;
+  const [filterQuery, setFilterQuery] = useState(() => initialTab?.searchQuery ?? '');
+  const [recursiveSearch, setRecursiveSearch] = useState(() => initialTab?.recursiveSearch ?? false);
+  const [searchResults, setSearchResults] = useState<FileItem[] | null>(null);
+  const [searchLoading, setSearchLoading] = useState(false);
+  const [searchTruncated, setSearchTruncated] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
   const historyRef = useRef<string[]>([]);
   const historyIndexRef = useRef(0);
   const [historyTick, setHistoryTick] = useState(0);
@@ -102,7 +177,7 @@ export function useFileManager() {
   const [renamingItem, setRenamingItem] = useState<FileItem | null>(null);
   const [renameValue, setRenameValue] = useState('');
 
-  const [selectedPaths, setSelectedPaths] = useState<string[]>([]);
+  const [selectedPaths, setSelectedPaths] = useState<string[]>(() => initialTab?.selectedItems ?? []);
   const anchorRef = useRef<string | null>(null);
   const [focusPath, setFocusPath] = useState<string | null>(null);
   const [clipboard, setClipboard] = useState<ClipboardState | null>(null);
@@ -122,6 +197,9 @@ export function useFileManager() {
   const [previewPath, setPreviewPath] = useState<string | null>(null);
 
   const bookmarkPathSet = useMemo(() => new Set(bookmarks.map((b) => b.path)), [bookmarks]);
+  const fetchGenRef = useRef(0);
+  const hydratedRef = useRef(false);
+  const pendingRestoreRef = useRef<{ selected: string[]; query: string; recursive: boolean; keepMissing: boolean } | null>(null);
   const currentPathRef = useRef('');
   currentPathRef.current = currentPath;
 
@@ -137,14 +215,24 @@ export function useFileManager() {
   const applyListing = useCallback((data: { path?: string; files?: FileItem[] }, recordHistory: boolean) => {
     const resolved = data.path || '';
     const changedDir = resolved !== currentPathRef.current;
+    const restore = pendingRestoreRef.current;
+    pendingRestoreRef.current = null;
+    hydratedRef.current = true;
     setCurrentPath(resolved);
     setFiles(data.files || []);
-    if (changedDir) {
+    if (restore) {
+      const names = new Set((data.files || []).map((f) => f.path));
+      setSelectedPaths(restore.selected.filter((p) => names.has(p) || restore.keepMissing));
+      anchorRef.current = null;
+      setFocusPath(null);
+      setFilterQuery(restore.query);
+      setRecursiveSearch(restore.recursive);
+    } else if (changedDir) {
       setSelectedPaths([]);
       anchorRef.current = null;
       setFocusPath(null);
       setFilterQuery('');
-    } else {
+    } else if (!(viewRef.current.recursive && viewRef.current.query.trim())) {
       const names = new Set((data.files || []).map((f) => f.path));
       setSelectedPaths((prev) => prev.filter((p) => names.has(p)));
     }
@@ -163,22 +251,37 @@ export function useFileManager() {
   }, []);
 
   const fetchPath = useCallback(
-    async (path: string = '', recordHistory = false) => {
+    async (path: string = '', recordHistory = false, opts: { mustExist?: boolean; fallbackDefault?: boolean } = {}) => {
+      const gen = ++fetchGenRef.current;
       setLoading(true);
       setError(null);
       try {
-        const url = `/api/file_manager/list${path ? `?path=${encodeURIComponent(path)}` : ''}`;
-        const response = await fetch(url, { headers: getAuthHeader() });
+        const qs = new URLSearchParams();
+        if (path) qs.set('path', path);
+        if (opts.mustExist) qs.set('must_exist', '1');
+        const q = qs.toString();
+        const response = await fetch(`/api/file_manager/list${q ? `?${q}` : ''}`, { headers: getAuthHeader() });
         if (!response.ok) {
           const data = await response.json();
           throw new Error(apiErrorMessage(data, 'Failed to list directory'));
         }
         const data = await response.json();
+        if (gen !== fetchGenRef.current) return;
         applyListing(data, recordHistory);
       } catch (err) {
+        if (gen !== fetchGenRef.current) return;
+        if (opts.fallbackDefault && path) {
+          pendingRestoreRef.current = null;
+          historyRef.current = [];
+          historyIndexRef.current = 0;
+          await fetchPath('', false);
+          return;
+        }
+        pendingRestoreRef.current = null;
+        hydratedRef.current = true;
         setError(err instanceof Error ? err.message : 'Unknown error');
       } finally {
-        setLoading(false);
+        if (gen === fetchGenRef.current) setLoading(false);
       }
     },
     [applyListing],
@@ -193,6 +296,7 @@ export function useFileManager() {
     async (input: string): Promise<boolean> => {
       const target = resolveTypedPath(input, currentPath);
       if (!target) return false;
+      const gen = ++fetchGenRef.current;
       setLoading(true);
       try {
         const url = `/api/file_manager/list?path=${encodeURIComponent(target)}&must_exist=1`;
@@ -214,6 +318,7 @@ export function useFileManager() {
           toast(title, { level: 'error', body: detail ? `${target} — ${detail}` : target, module: 'file_manager' });
           return false;
         }
+        if (gen !== fetchGenRef.current) return false;
         setError(null);
         applyListing(data, true);
         return true;
@@ -232,7 +337,21 @@ export function useFileManager() {
   );
 
   useEffect(() => {
-    void fetchPath('', false);
+    const start = initialTab;
+    if (start && start.path) {
+      historyRef.current = start.history.length ? [...start.history] : [start.path];
+      historyIndexRef.current = Math.max(0, Math.min(historyRef.current.length - 1, start.historyIndex));
+      setHistoryTick((t) => t + 1);
+      pendingRestoreRef.current = {
+        selected: start.selectedItems,
+        query: start.searchQuery,
+        recursive: start.recursiveSearch,
+        keepMissing: start.recursiveSearch && !!start.searchQuery.trim(),
+      };
+      void fetchPath(start.path, false, { mustExist: true, fallbackDefault: true });
+    } else {
+      void fetchPath('', false);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -328,13 +447,20 @@ export function useFileManager() {
 
   const sortedFiles = useMemo(() => sortFiles(files, sortKey, sortAsc), [files, sortKey, sortAsc]);
 
+  const searchActive = recursiveSearch && filterQuery.trim().length > 0;
+
   const filteredFiles = useMemo(() => {
+    if (searchActive) return sortFiles(searchResults ?? [], sortKey, sortAsc);
     const q = filterQuery.trim().toLowerCase();
     if (!q) return sortedFiles;
     return sortedFiles.filter((f) => f.name.toLowerCase().includes(q));
-  }, [sortedFiles, filterQuery]);
+  }, [sortedFiles, filterQuery, searchActive, searchResults, sortKey, sortAsc]);
 
-  const fileByPath = useMemo(() => new Map(files.map((f) => [f.path, f])), [files]);
+  const fileByPath = useMemo(() => {
+    const map = new Map(files.map((f) => [f.path, f]));
+    if (searchActive && searchResults) for (const f of searchResults) if (!map.has(f.path)) map.set(f.path, f);
+    return map;
+  }, [files, searchActive, searchResults]);
 
   const selectedItems = useMemo(
     () => selectedPaths.map((p) => fileByPath.get(p)).filter((f): f is FileItem => !!f),
@@ -479,7 +605,7 @@ export function useFileManager() {
     }
     if (isZipName(item.name)) {
       setSelectedPaths([item.path]);
-      setExtractTargetDir(currentPath);
+      setExtractTargetDir(searchActive ? parentDir(item.path) : currentPath);
       setExtractModalOpen(true);
       return;
     }
@@ -913,6 +1039,183 @@ export function useFileManager() {
     handleOpenItem({ path: b.path, name: baseName(b.path) || name, is_dir: false, size: 0, modified: 0 });
   };
 
+
+  // ---- tabs ----------------------------------------------------------------
+
+  const tabsRef = useRef(tabs);
+  tabsRef.current = tabs;
+  const viewRef = useRef({ query: '', recursive: false, selected: [] as string[] });
+  viewRef.current = { query: filterQuery, recursive: recursiveSearch, selected: selectedPaths };
+
+  const snapshotActive = useCallback((): FmTab | null => {
+    if (!hydratedRef.current) return null;
+    const id = activeTabIdRef.current;
+    const prev = tabsRef.current.find((t) => t.id === id);
+    if (!prev) return null;
+    const path = currentPathRef.current;
+    return {
+      ...prev,
+      path,
+      history: [...historyRef.current],
+      historyIndex: historyIndexRef.current,
+      searchQuery: viewRef.current.query,
+      recursiveSearch: viewRef.current.recursive,
+      selectedItems: [...viewRef.current.selected],
+      label: tabLabel(path),
+    };
+  }, []);
+
+  // Keep the active tab record in sync with what the user sees, and persist.
+  useEffect(() => {
+    const snap = snapshotActive();
+    if (!snap) return;
+    setTabs((prev) => {
+      const cur = prev.find((t) => t.id === snap.id);
+      if (cur && JSON.stringify(cur) === JSON.stringify(snap)) return prev;
+      return prev.map((t) => (t.id === snap.id ? snap : t));
+    });
+  }, [snapshotActive, activeTabId, currentPath, filterQuery, recursiveSearch, selectedPaths, historyTick]);
+
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(TABS_KEY, JSON.stringify({ tabs, activeId: activeTabId }));
+    } catch {
+      /* ignore */
+    }
+  }, [tabs, activeTabId]);
+
+  const activateTab = useCallback(
+    (tab: FmTab) => {
+      activeTabIdRef.current = tab.id;
+      setActiveTabId(tab.id);
+      historyRef.current = tab.history.length ? [...tab.history] : tab.path ? [tab.path] : [];
+      historyIndexRef.current = historyRef.current.length ? Math.max(0, Math.min(historyRef.current.length - 1, tab.historyIndex)) : 0;
+      setHistoryTick((t) => t + 1);
+      pendingRestoreRef.current = {
+        selected: tab.selectedItems,
+        query: tab.searchQuery,
+        recursive: tab.recursiveSearch,
+        keepMissing: tab.recursiveSearch && !!tab.searchQuery.trim(),
+      };
+      setSearchResults(null);
+      void fetchPath(tab.path, false, { mustExist: !!tab.path, fallbackDefault: !!tab.path });
+    },
+    [fetchPath],
+  );
+
+  const switchTab = useCallback(
+    (id: string) => {
+      if (id === activeTabIdRef.current) return;
+      const snap = snapshotActive();
+      const next = tabsRef.current.map((t) => (snap && t.id === snap.id ? snap : t)).find((t) => t.id === id);
+      if (!next) return;
+      if (snap) {
+        tabsRef.current = tabsRef.current.map((t) => (t.id === snap.id ? snap : t));
+        setTabs(tabsRef.current);
+      }
+      activateTab(next);
+    },
+    [activateTab, snapshotActive],
+  );
+
+  const openTab = useCallback(
+    (path?: string, opts: { background?: boolean } = {}) => {
+      if (tabsRef.current.length >= MAX_TABS) {
+        toast(tr.tabsLimit(MAX_TABS), { level: 'error', module: 'file_manager' });
+        return;
+      }
+      const snap = snapshotActive();
+      const target = path ?? currentPathRef.current;
+      const tab = makeTab(target);
+      const base = tabsRef.current.map((t) => (snap && t.id === snap.id ? snap : t));
+      const at = base.findIndex((t) => t.id === activeTabIdRef.current);
+      const next = [...base.slice(0, at + 1), tab, ...base.slice(at + 1)];
+      tabsRef.current = next;
+      setTabs(next);
+      if (!opts.background) activateTab(tab);
+    },
+    [activateTab, snapshotActive, tr],
+  );
+
+  const closeTab = useCallback(
+    (id: string) => {
+      const list = tabsRef.current;
+      if (list.length <= 1) return;
+      const idx = list.findIndex((t) => t.id === id);
+      if (idx < 0) return;
+      const snap = snapshotActive();
+      const saved = list.map((t) => (snap && t.id === snap.id ? snap : t));
+      const next = saved.filter((t) => t.id !== id);
+      tabsRef.current = next;
+      setTabs(next);
+      if (id !== activeTabIdRef.current) return;
+      const neighbor = next[Math.min(idx, next.length - 1)];
+      activateTab(neighbor);
+    },
+    [activateTab, snapshotActive],
+  );
+
+  /** Open a folder in a new tab (a file opens its parent folder). */
+  const openItemInNewTab = useCallback(
+    (item: FileItem) => {
+      openTab(item.is_dir ? item.path : parentDir(item.path));
+    },
+    [openTab],
+  );
+
+  const openParentFolder = useCallback(
+    (item: FileItem) => {
+      const parent = (item as SearchHit).parent_dir || parentDir(item.path);
+      navigateTo(parent);
+    },
+    [navigateTo],
+  );
+
+  // ---- recursive search ----------------------------------------------------
+
+  useEffect(() => {
+    const q = filterQuery.trim();
+    if (!recursiveSearch || !q || !currentPath) {
+      setSearchResults(null);
+      setSearchLoading(false);
+      setSearchTruncated(false);
+      setSearchError(null);
+      return;
+    }
+    const ctrl = new AbortController();
+    setSearchLoading(true);
+    const timer = window.setTimeout(async () => {
+      try {
+        const url =
+          `/api/file_manager/search?path=${encodeURIComponent(currentPath)}` +
+          `&q=${encodeURIComponent(q)}&recursive=true&max_results=200&max_depth=8`;
+        const res = await fetch(url, { headers: getAuthHeader(), signal: ctrl.signal });
+        let data: { results?: SearchHit[]; truncated?: boolean; detail?: unknown } = {};
+        try {
+          data = await res.json();
+        } catch {
+          /* ignore */
+        }
+        if (ctrl.signal.aborted) return;
+        if (!res.ok) throw new Error(res.status === 404 ? tr.searchUnavailable : apiErrorMessage(data, tr.searchFailed));
+        setSearchResults(data.results || []);
+        setSearchTruncated(!!data.truncated);
+        setSearchError(null);
+      } catch (err) {
+        if (ctrl.signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) return;
+        setSearchResults([]);
+        setSearchTruncated(false);
+        setSearchError(err instanceof Error ? err.message : tr.searchFailed);
+      } finally {
+        if (!ctrl.signal.aborted) setSearchLoading(false);
+      }
+    }, SEARCH_DEBOUNCE_MS);
+    return () => {
+      window.clearTimeout(timer);
+      ctrl.abort();
+    };
+  }, [recursiveSearch, filterQuery, currentPath, fsVersion, tr]);
+
   const canGoBack = historyIndexRef.current > 0;
   const canGoForward = historyIndexRef.current < historyRef.current.length - 1;
   void historyTick;
@@ -938,6 +1241,19 @@ export function useFileManager() {
     setViewMode,
     filterQuery,
     setFilterQuery,
+    recursiveSearch,
+    setRecursiveSearch,
+    searchActive,
+    searchLoading,
+    searchTruncated,
+    searchError,
+    tabs,
+    activeTabId,
+    switchTab,
+    openTab,
+    closeTab,
+    openItemInNewTab,
+    openParentFolder,
     selectedPaths,
     setSelectedPaths,
     selectedItems,
