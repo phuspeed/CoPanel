@@ -118,6 +118,7 @@ const COPY = {
     lastRun: 'Last run',
     paused: 'Paused',
     serverTime: 'Server time',
+    timezoneNote: 'Times are shown in your time zone. Schedules run on server time',
     exitCode: 'exit',
     noOutput: 'No output.',
     truncated: 'Only the end of the output is kept.',
@@ -178,6 +179,7 @@ const COPY = {
     lastRun: 'Lần cuối',
     paused: 'Tạm dừng',
     serverTime: 'Giờ máy chủ',
+    timezoneNote: 'Thời gian hiển thị theo múi giờ của bạn. Lịch chạy theo giờ máy chủ',
     exitCode: 'mã thoát',
     noOutput: 'Không có output.',
     truncated: 'Chỉ giữ phần cuối của output.',
@@ -498,6 +500,17 @@ export default function CronManager() {
     return 'Custom schedule';
   }
 
+  const serverSample = jobs.find((j) => j.next_run)?.next_run;
+
+  function timezoneNote(iso: string | null | undefined) {
+    if (!iso) return null;
+    const match = /([+-])(\d\d):(\d\d)$/.exec(iso);
+    if (!match) return null;
+    const serverOffset = (match[1] === '-' ? -1 : 1) * (Number(match[2]) * 60 + Number(match[3]));
+    if (serverOffset === -new Date(iso).getTimezoneOffset()) return null;
+    return `${t.timezoneNote} (UTC${match[0]}).`;
+  }
+
   const iconBtn = `p-1.5 rounded-lg disabled:opacity-40 ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`;
 
   const tabs: { id: Tab; label: string; icon: keyof typeof Icons }[] = [
@@ -756,6 +769,7 @@ export default function CronManager() {
                       {preview ? formatTime(preview) : t.unavailable}
                     </span>
                   </p>
+                  {timezoneNote(preview) && <p className={`text-[0.6875rem] mt-1 ${muted}`}>{timezoneNote(preview)}</p>}
                 </div>
 
                 <div className="flex gap-2">
@@ -859,6 +873,9 @@ export default function CronManager() {
                       )}
                     </div>
                   ))
+                )}
+                {timezoneNote(serverSample) && (
+                  <p className={`px-4 py-2 text-[0.6875rem] ${muted}`}>{timezoneNote(serverSample)}</p>
                 )}
               </section>
             )}
