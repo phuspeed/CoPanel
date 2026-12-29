@@ -7,6 +7,17 @@ export interface FileItem {
   is_symlink?: boolean;
 }
 
+export interface TrashItem {
+  id: string;
+  name: string;
+  original_path: string;
+  deleted_at: number;
+  expires_at: number;
+  is_dir: boolean;
+  is_symlink: boolean;
+  size: number | null;
+}
+
 export interface BookmarkEntry {
   path: string;
   is_dir: boolean;

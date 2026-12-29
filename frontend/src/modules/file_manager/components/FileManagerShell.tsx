@@ -17,6 +17,8 @@ import FileContextMenu from './FileContextMenu';
 import ConflictDialog from './ConflictDialog';
 import UploadDrawer from './UploadDrawer';
 import PreviewLightbox from './PreviewLightbox';
+import DeleteDialog from './DeleteDialog';
+import TrashView from './TrashView';
 
 /** Columns in the grid view (for ↑/↓ keyboard moves). */
 function gridColumns(container: HTMLElement | null): number {
@@ -66,7 +68,8 @@ export default function FileManagerShell({ fm }: { fm: FileManagerState }) {
   }, [currentPath]);
 
   const onKeyDown = (e: React.KeyboardEvent) => {
-    if (fm.anyModalOpen || menu || isTypingTarget(e.target)) return;
+    // The recycle bin covers the file list: shortcuts must not act on hidden files.
+    if (fm.anyModalOpen || fm.trashOpen || menu || isTypingTarget(e.target)) return;
     const ctrl = e.ctrlKey || e.metaKey;
     const key = e.key;
     const lower = key.toLowerCase();
@@ -243,98 +246,108 @@ export default function FileManagerShell({ fm }: { fm: FileManagerState }) {
         <ModuleSidebarLayout isDark={isDark} mobileTitle={tr.title} sidebar={<FileSidebar fm={fm} />}>
           <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
             <FileTabBar fm={fm} />
-            <FileToolbar fm={fm} editPathSignal={editPathSignal} focusFilterSignal={focusFilterSignal} onCrumbDragOver={crumbDragOver} onCrumbDrop={crumbDrop} />
-            <FileCommandBar fm={fm} onUploadPicker={openUploadPicker} />
+            {fm.trashOpen ? (
+              <>
+                <TrashView fm={fm} />
+                <UploadDrawer fm={fm} />
+              </>
+            ) : (
+              <>
+                <FileToolbar fm={fm} editPathSignal={editPathSignal} focusFilterSignal={focusFilterSignal} onCrumbDragOver={crumbDragOver} onCrumbDrop={crumbDrop} />
+                <FileCommandBar fm={fm} onUploadPicker={openUploadPicker} />
 
-            {clipboard && (
-              <div
-                data-testid="fm-clipboard-bar"
-                className={cn(
-                  'flex shrink-0 items-center justify-between gap-2 border-b px-3 py-1.5 text-[0.6875rem]',
-                  isDark ? 'border-amber-900/40 bg-amber-950/20 text-amber-100' : 'border-amber-200 bg-amber-50 text-amber-900',
+                {clipboard && (
+                  <div
+                    data-testid="fm-clipboard-bar"
+                    className={cn(
+                      'flex shrink-0 items-center justify-between gap-2 border-b px-3 py-1.5 text-[0.6875rem]',
+                      isDark ? 'border-amber-900/40 bg-amber-950/20 text-amber-100' : 'border-amber-200 bg-amber-50 text-amber-900',
+                    )}
+                  >
+                    <span className="flex items-center gap-1.5">
+                      {clipboard.action === 'cut' ? <Icons.Scissors className="h-3.5 w-3.5" /> : <Icons.Copy className="h-3.5 w-3.5" />}
+                      {clipboard.action === 'cut' ? tr.cutPending(clipboard.paths.length) : tr.copyPending(clipboard.paths.length)}
+                    </span>
+                    <span className="flex gap-1.5">
+                      <button type="button" onClick={() => void fm.handlePaste()} className="rounded-md bg-amber-600/90 px-2 py-0.5 font-bold text-white hover:bg-amber-500">
+                        {tr.paste}
+                      </button>
+                      <button type="button" onClick={() => fm.setClipboard(null)} className={cn('rounded-md px-2 py-0.5 font-bold', isDark ? 'bg-slate-800' : 'bg-white')}>
+                        {tr.cancel}
+                      </button>
+                    </span>
+                  </div>
                 )}
-              >
-                <span className="flex items-center gap-1.5">
-                  {clipboard.action === 'cut' ? <Icons.Scissors className="h-3.5 w-3.5" /> : <Icons.Copy className="h-3.5 w-3.5" />}
-                  {clipboard.action === 'cut' ? tr.cutPending(clipboard.paths.length) : tr.copyPending(clipboard.paths.length)}
-                </span>
-                <span className="flex gap-1.5">
-                  <button type="button" onClick={() => void fm.handlePaste()} className="rounded-md bg-amber-600/90 px-2 py-0.5 font-bold text-white hover:bg-amber-500">
-                    {tr.paste}
-                  </button>
-                  <button type="button" onClick={() => fm.setClipboard(null)} className={cn('rounded-md px-2 py-0.5 font-bold', isDark ? 'bg-slate-800' : 'bg-white')}>
-                    {tr.cancel}
-                  </button>
-                </span>
-              </div>
-            )}
 
-            <div
-              ref={contentRef}
-              data-testid="fm-pane"
-              className={cn('relative min-h-0 flex-1 overflow-auto', isDark ? 'bg-slate-950/20' : 'bg-white')}
-              onMouseDown={(e) => {
-                if (!isTypingTarget(e.target)) rootRef.current?.focus({ preventScroll: true });
-              }}
-              onClick={onPaneClick}
-              onContextMenu={onPaneContextMenu}
-              onDragEnter={onPaneDragEnter}
-              onDragLeave={onPaneDragLeave}
-              onDragOver={onPaneDragOver}
-              onDrop={(e) => void onPaneDrop(e)}
-            >
-              {osDragOver && (
                 <div
-                  className={cn(
-                    'pointer-events-none absolute inset-2 z-20 flex flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed',
-                    isDark ? 'border-sky-500/70 bg-sky-950/50 text-sky-200' : 'border-blue-500/70 bg-blue-50/90 text-blue-700',
-                  )}
+                  ref={contentRef}
+                  data-testid="fm-pane"
+                  className={cn('relative min-h-0 flex-1 overflow-auto', isDark ? 'bg-slate-950/20' : 'bg-white')}
+                  onMouseDown={(e) => {
+                    if (!isTypingTarget(e.target)) rootRef.current?.focus({ preventScroll: true });
+                  }}
+                  onClick={onPaneClick}
+                  onContextMenu={onPaneContextMenu}
+                  onDragEnter={onPaneDragEnter}
+                  onDragLeave={onPaneDragLeave}
+                  onDragOver={onPaneDragOver}
+                  onDrop={(e) => void onPaneDrop(e)}
                 >
-                  <Icons.UploadCloud className="h-10 w-10 opacity-80" />
-                  <span className="text-sm font-semibold">{tr.dropToUploadInto(currentPath)}</span>
+                  {osDragOver && (
+                    <div
+                      className={cn(
+                        'pointer-events-none absolute inset-2 z-20 flex flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed',
+                        isDark ? 'border-sky-500/70 bg-sky-950/50 text-sky-200' : 'border-blue-500/70 bg-blue-50/90 text-blue-700',
+                      )}
+                    >
+                      <Icons.UploadCloud className="h-10 w-10 opacity-80" />
+                      <span className="text-sm font-semibold">{tr.dropToUploadInto(currentPath)}</span>
+                    </div>
+                  )}
+                  {body()}
                 </div>
-              )}
-              {body()}
-            </div>
 
-            <UploadDrawer fm={fm} />
+                <UploadDrawer fm={fm} />
 
-            <footer
-              data-testid="fm-status"
-              className={cn(
-                'flex shrink-0 items-center gap-3 border-t px-3 py-1 text-[0.625rem]',
-                isDark ? 'border-slate-800 bg-slate-900/80 text-slate-500' : 'border-slate-200 bg-slate-50 text-slate-500',
-              )}
-            >
-              <span>
-                {fm.searchActive
-                  ? tr.searchResultsCount(files.length)
-                  : fm.filterQuery
-                    ? `${files.length} / ${tr.statusItems(allFilesCount)}`
-                    : tr.statusItems(allFilesCount)}
-              </span>
-              {fm.searchActive && fm.searchTruncated && (
-                <span
-                  data-testid="fm-search-truncated"
+                <footer
+                  data-testid="fm-status"
                   className={cn(
-                    'rounded-full border px-2 py-0.5 text-[0.625rem] font-semibold',
-                    isDark ? 'border-amber-700/60 bg-amber-950/40 text-amber-200' : 'border-amber-300 bg-amber-50 text-amber-800',
+                    'flex shrink-0 items-center gap-3 border-t px-3 py-1 text-[0.625rem]',
+                    isDark ? 'border-slate-800 bg-slate-900/80 text-slate-500' : 'border-slate-200 bg-slate-50 text-slate-500',
                   )}
                 >
-                  {tr.searchTruncated}
-                </span>
-              )}
-              {selectedPaths.length > 0 && <span className={isDark ? 'text-sky-300' : 'text-blue-600'}>{tr.statusSelected(selectedPaths.length, selectedSize)}</span>}
-              <span className="ml-auto hidden truncate lg:inline" title={tr.keyboardHint}>
-                {tr.keyboardHint}
-              </span>
-            </footer>
+                  <span>
+                    {fm.searchActive
+                      ? tr.searchResultsCount(files.length)
+                      : fm.filterQuery
+                        ? `${files.length} / ${tr.statusItems(allFilesCount)}`
+                        : tr.statusItems(allFilesCount)}
+                  </span>
+                  {fm.searchActive && fm.searchTruncated && (
+                    <span
+                      data-testid="fm-search-truncated"
+                      className={cn(
+                        'rounded-full border px-2 py-0.5 text-[0.625rem] font-semibold',
+                        isDark ? 'border-amber-700/60 bg-amber-950/40 text-amber-200' : 'border-amber-300 bg-amber-50 text-amber-800',
+                      )}
+                    >
+                      {tr.searchTruncated}
+                    </span>
+                  )}
+                  {selectedPaths.length > 0 && <span className={isDark ? 'text-sky-300' : 'text-blue-600'}>{tr.statusSelected(selectedPaths.length, selectedSize)}</span>}
+                  <span className="ml-auto hidden truncate lg:inline" title={tr.keyboardHint}>
+                    {tr.keyboardHint}
+                  </span>
+                </footer>
+              </>
+            )}
           </div>
         </ModuleSidebarLayout>
       </div>
 
       <FileModals fm={fm} />
       <ConflictDialog fm={fm} />
+      <DeleteDialog fm={fm} />
       <PreviewLightbox fm={fm} />
       {menu && <FileContextMenu fm={fm} menu={menu} onClose={closeMenu} onUploadPicker={openUploadPicker} />}
     </div>
