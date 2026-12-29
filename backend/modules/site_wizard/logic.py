@@ -1155,32 +1155,18 @@ class _Rollback:
 
 def _apply_site_ownership(doc_root: str, php_version: str) -> str:
     """chown only this site's document root to the PHP-FPM pool user."""
-    import grp
-    import pwd
-
+    from modules.web_manager import ownership, site_ops
     from modules.web_manager.logic import php_fpm_identity
 
-    if _protected_web_parent(doc_root):
-        raise RuntimeError(f"Refusing to change ownership of {doc_root}")
+    root = os.path.realpath(doc_root)
+    reason = site_ops.protected_reason(root)
+    if _protected_web_parent(root) or reason:
+        raise RuntimeError(f"Refusing to change ownership of {doc_root}: {reason or 'system folder'}")
     user, group = php_fpm_identity(php_version)
-    try:
-        uid = pwd.getpwnam(user).pw_uid
-        gid = grp.getgrnam(group).gr_gid
-    except KeyError as exc:
-        raise RuntimeError(
-            f"PHP-FPM user '{user}' (group '{group}') does not exist, so site files would stay owned by root."
-        ) from exc
-    root = Path(doc_root).resolve()
-    for dirpath, dirnames, filenames in os.walk(root):
-        os.chown(dirpath, uid, gid)
-        os.chmod(dirpath, 0o755)
-        for name in filenames:
-            path = Path(dirpath) / name
-            try:
-                os.chown(path, uid, gid)
-                os.chmod(path, 0o640 if name == "wp-config.php" else 0o644)
-            except OSError:
-                continue
+    uid, gid = ownership.lookup_ids(user, group)
+    summary = ownership.apply_tree(root, uid, gid)
+    if summary.errors:
+        raise RuntimeError(f"Some files could not be given to {user}: {summary.errors[0]}")
     return user
 
 
