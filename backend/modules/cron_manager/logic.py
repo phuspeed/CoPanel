@@ -24,7 +24,15 @@ from pathlib import Path
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterator, List, Optional
 
-from core.cron_system import ensure_cron_service, get_cron_daemon_status, has_crontab as _has_crontab
+from core.cron_system import (
+    crontab_lock,
+    ensure_cron_service,
+    get_cron_daemon_status,
+    has_crontab as _has_crontab,
+    read_crontab_bytes,
+    split_crontab_lines,
+    write_crontab_bytes,
+)
 from core.paths import config_dir
 
 from . import runner
@@ -38,6 +46,8 @@ BLOCK_START = "# BEGIN COPANEL CRON"
 BLOCK_END = "# END COPANEL CRON"
 BACKUP_BLOCK_START = "# BEGIN COPANEL BACKUP"
 BACKUP_BLOCK_END = "# END COPANEL BACKUP"
+SSL_BLOCK_START = "# BEGIN COPANEL SSL"
+SSL_BLOCK_END = "# END COPANEL SSL"
 DB_PATH = Path("./test_nginx/cron_manager.db") if os.name == "nt" else config_dir() / runner.DB_NAME
 RUNNER_NAME = "cron_runner.py"
 SCHEDULE_FIELDS = ("minute", "hour", "day", "month", "weekday")
@@ -45,6 +55,7 @@ _MANAGED_LINE = re.compile(r"^(?!\s*#).*" + re.escape(MARKER) + r"[0-9A-Za-z-]+\
 _ENV_LINE = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$")
 # Serialises every read-modify-write of the crontab and the job table.
 _LOCK = threading.RLock()
+_UPGRADED_FOR_DB: Optional[Path] = None
 
 
 class AlreadyRunningError(Exception):
@@ -91,13 +102,7 @@ def _init_db() -> None:
 
 def _load_crontab() -> str:
     """Current crontab, byte-exact. Raises rather than report a failed read as empty."""
-    res = subprocess.run(["crontab", "-l"], capture_output=True)
-    if res.returncode == 0:
-        return res.stdout.decode("utf-8", "surrogateescape")
-    err = res.stderr.decode("utf-8", "replace").strip()
-    if "no crontab" in err.lower():
-        return ""
-    raise RuntimeError(err or "Failed to read crontab")
+    return read_crontab_bytes()
 
 
 def _read_crontab() -> str:
@@ -113,17 +118,14 @@ def _read_crontab() -> str:
 def _write_crontab(content: str) -> None:
     if not _has_crontab():
         return
-    proc = subprocess.run(
-        ["crontab", "-"], input=content.encode("utf-8", "surrogateescape"), capture_output=True
-    )
-    if proc.returncode != 0:
-        raise RuntimeError(proc.stderr.decode("utf-8", "replace").strip() or "Failed to write crontab")
+    write_crontab_bytes(content)
 
 
 def _parse_manual_lines(raw: str) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
     in_copanel_block = False
     in_backup_block = False
+    in_ssl_block = False
     for line in raw.splitlines():
         line = line.rstrip("\n")
         if line.strip() == BLOCK_START:
@@ -138,7 +140,13 @@ def _parse_manual_lines(raw: str) -> List[Dict[str, Any]]:
         if line.strip() == BACKUP_BLOCK_END:
             in_backup_block = False
             continue
-        if in_copanel_block or in_backup_block:
+        if line.strip() == SSL_BLOCK_START:
+            in_ssl_block = True
+            continue
+        if line.strip() == SSL_BLOCK_END:
+            in_ssl_block = False
+            continue
+        if in_copanel_block or in_backup_block or in_ssl_block:
             continue
         if not line or line.startswith("#"):
             continue
@@ -223,32 +231,40 @@ def _active_jobs() -> List[Dict[str, Any]]:
 
 
 def _split_lines(content: str) -> List[str]:
-    # Not splitlines(): it also breaks on form feeds and Unicode separators,
-    # which would rewrite lines that are not ours.
-    lines = content.split("\n")
-    if lines and lines[-1] == "":
-        lines.pop()
-    return lines
+    return split_crontab_lines(content)
+
+
+def _block_spans(lines: List[str]) -> List[tuple]:
+    """Return (body_range, next_cursor) for each CoPanel block, including unterminated ones."""
+    spans: List[tuple] = []
+    start: Optional[int] = None
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        if stripped == BLOCK_START:
+            if start is not None:
+                spans.append((range(start + 1, index), index))
+            start = index
+        elif stripped == BLOCK_END and start is not None:
+            spans.append((range(start + 1, index), index + 1))
+            start = None
+        elif start is not None and stripped.startswith("# BEGIN COPANEL "):
+            spans.append((range(start + 1, index), index))
+            start = None
+    if start is not None:
+        spans.append((range(start + 1, len(lines)), len(lines)))
+    return spans
 
 
 def _block_ranges(lines: List[str]) -> List[range]:
-    """Line indexes inside each properly terminated CoPanel block."""
-    ranges: List[range] = []
-    start: Optional[int] = None
-    for index, line in enumerate(lines):
-        if line.strip() == BLOCK_START and start is None:
-            start = index
-        elif line.strip() == BLOCK_END and start is not None:
-            ranges.append(range(start + 1, index))
-            start = None
-    return ranges
+    """Line indexes inside each CoPanel block."""
+    return [body for body, _ in _block_spans(lines)]
 
 
 def _render_crontab(content: str, managed: List[str]) -> str:
     """Replace CoPanel's job lines in place, leaving every other line untouched."""
     lines = _split_lines(content)
-    blocks = _block_ranges(lines)
-    if not blocks:
+    spans = _block_spans(lines)
+    if not spans:
         if managed:
             lines += [BLOCK_START, *managed, BLOCK_END]
         return "".join(line + "\n" for line in lines)
@@ -256,7 +272,7 @@ def _render_crontab(content: str, managed: List[str]) -> str:
     pending = list(managed)
     out: List[str] = []
     cursor = 0
-    for block in blocks:
+    for block, next_cursor in spans:
         out += lines[cursor : block.start - 1]
         body: List[str] = []
         for line in (lines[i] for i in block):
@@ -269,30 +285,38 @@ def _render_crontab(content: str, managed: List[str]) -> str:
         pending = []
         if body:
             out += [BLOCK_START, *body, BLOCK_END]
-        cursor = block.stop + 1
+        cursor = next_cursor
     out += lines[cursor:]
     return "".join(line + "\n" for line in out)
 
 
-def _sync_managed_crontab() -> None:
+def _sync_managed_crontab(*, start_service: bool = True) -> None:
     if not _has_crontab():
         return
-    with _LOCK:
+    with _LOCK, crontab_lock():
         jobs = _active_jobs()
         if jobs:
             _install_runner()
         _write_crontab(_render_crontab(_load_crontab(), [_cron_line(job) for job in jobs]))
-    ensure_cron_service()
+    if start_service:
+        ensure_cron_service()
 
 
-def _upgrade_legacy_lines() -> None:
+def _upgrade_legacy_lines(*, force: bool = False) -> None:
     """Route jobs created by older versions through the runner so they get history.
 
-    Only lines that match the old format exactly are touched.
+    Only lines that match the old format exactly are touched. Runs once per
+    DB_PATH unless force=True so periodic UI polling does not write crontab.
     """
+    global _UPGRADED_FOR_DB
     if os.name == "nt" or not _has_crontab():
         return
-    with _LOCK:
+    current_db = DB_PATH.resolve()
+    if not force and _UPGRADED_FOR_DB == current_db:
+        return
+    with _LOCK, crontab_lock():
+        if not force and _UPGRADED_FOR_DB == current_db:
+            return
         content = _load_crontab()
         jobs = {_legacy_line(job): job for job in _active_jobs()}
         lines = _split_lines(content)
@@ -300,11 +324,11 @@ def _upgrade_legacy_lines() -> None:
         # Also refreshes the installed runner after a module update.
         if legacy or _runner_path().is_file():
             _install_runner()
-        if not legacy:
-            return
-        for index in legacy:
-            lines[index] = _cron_line(jobs[lines[index]])
-        _write_crontab("".join(line + "\n" for line in lines))
+        if legacy:
+            for index in legacy:
+                lines[index] = _cron_line(jobs[lines[index]])
+            _write_crontab("".join(line + "\n" for line in lines))
+        _UPGRADED_FOR_DB = current_db
 
 
 def _ensure_cron_service() -> None:
@@ -468,7 +492,7 @@ def _delete_row(job_id: str) -> None:
 def _apply(job_id: str, previous: Optional[Dict[str, Any]]) -> None:
     """Sync the crontab after a job change, undoing the change if that fails."""
     try:
-        _sync_managed_crontab()
+        _sync_managed_crontab(start_service=False)
     except Exception:
         if previous:
             _put_row(previous)
@@ -485,6 +509,7 @@ def add_job(schedule: Dict[str, str], command: str) -> Dict[str, Any]:
     with _LOCK:
         _put_row({**job, "is_active": 1, "created_at": now, "updated_at": now})
         _apply(job["id"], None)
+    ensure_cron_service()
     return {**job, "managed": True, "is_active": True}
 
 
@@ -498,6 +523,7 @@ def update_job(cid: str, schedule: Dict[str, str], command: str) -> Optional[Dic
             return None
         _put_row({**previous, **changes, "updated_at": datetime.utcnow().isoformat()})
         _apply(cid, previous)
+    ensure_cron_service()
     return {"id": cid, **changes, "managed": True, "is_active": bool(previous["is_active"])}
 
 
@@ -511,6 +537,7 @@ def remove_job(cid: str) -> bool:
         _apply(cid, previous)
         with _db() as conn:
             conn.execute("DELETE FROM cron_runs WHERE job_id = ?", (cid,))
+    ensure_cron_service()
     return True
 
 
@@ -522,6 +549,7 @@ def set_job_active(cid: str, active: bool) -> bool:
             return False
         _put_row({**previous, "is_active": 1 if active else 0, "updated_at": datetime.utcnow().isoformat()})
         _apply(cid, previous)
+    ensure_cron_service()
     return True
 
 

@@ -513,7 +513,7 @@ def trash(path: str, requested_path: str, user: Dict[str, Any]) -> Dict[str, Any
 def delete_permanently(path: str) -> None:
     """Delete an entry immediately; a symlink is removed, not its target."""
     require_supported()
-    if path == os.sep or _within(bin_dir(), path):
+    if path == os.sep or _within(path, bin_dir()) or _within(bin_dir(), path):
         raise RecycleError(400, "The recycle bin, and folders that contain it, cannot be deleted.")
     with safe_fs.parent_of(path) as (pfd, name):
         st = os.stat(name, dir_fd=pfd, follow_symlinks=False)

@@ -428,13 +428,11 @@ GROUP BY s.schema_name;
             return {"status": "success", "message": f"User '{username}' created successfully (Mock fallback)."}
 
         try:
-            safe_pwd = escape_mysql_literal(password)
+            if DBManager._account_on_server(username):
+                return {"status": "error", "message": f"User '{username}' already exists."}
             statements = []
             for user_host in _account_hosts(host):
-                statements.append(
-                    f"CREATE USER IF NOT EXISTS '{username}'@'{user_host}' IDENTIFIED BY '{safe_pwd}';"
-                    f"ALTER USER '{username}'@'{user_host}' IDENTIFIED BY '{safe_pwd}';"
-                )
+                statements.append(_create_user_sql(username, user_host, password))
                 if dbname and dbname != "all_databases":
                     statements.append(_grant_sql(dbname, username, user_host))
             statements.append("FLUSH PRIVILEGES;")
@@ -442,7 +440,8 @@ GROUP BY s.schema_name;
 
             return {"status": "success", "message": f"User '{username}' created and linked to '{dbname}' successfully."}
         except Exception as e:
-            return {"status": "error", "message": str(e)}
+            from .provision import _redact
+            return {"status": "error", "message": _redact(str(e), password)}
 
     @staticmethod
     def _query_column(sql: str) -> List[str]:

@@ -30,6 +30,19 @@ def secret_mode(current: int) -> int:
     return (current & SECRET_MAX_MODE) | 0o400
 
 
+def file_mode(fd: int, current: int) -> int:
+    """0644 by default; preserves existing execute bits on shebang/ELF executables (e.g. artisan)."""
+    exec_bits = current & 0o111
+    if exec_bits:
+        try:
+            head = os.pread(fd, 4, 0)
+        except OSError:
+            head = b""
+        if head.startswith((b"#!", b"\x7fELF")):
+            return FILE_MODE | exec_bits
+    return FILE_MODE
+
+
 def lookup_ids(user: str, group: str) -> Tuple[int, int]:
     import grp
     import pwd
@@ -126,7 +139,7 @@ def _apply_file(dfd: int, name: str, rel: str, uid: int, gid: int, result: Permi
                 os.fchmod(fd, secret_mode(stat.S_IMODE(st.st_mode)))
                 result.protected_files += 1
             else:
-                os.fchmod(fd, FILE_MODE)
+                os.fchmod(fd, file_mode(fd, stat.S_IMODE(st.st_mode)))
             result.files += 1
         finally:
             os.close(fd)

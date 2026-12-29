@@ -117,7 +117,9 @@ def start_scheduled(job_id: str, **env) -> subprocess.CompletedProcess:
         (r"date +\%F", "date +%F", None),
         ("cat%a%b", "cat", b"a\nb\n"),
         (r"cat%100\% sure", "cat", b"100% sure\n"),
-        (r"echo a\\b", r"echo a\\b", None),
+        (r"echo a\\b", r"echo a\b", None),
+        (r"echo \\", "echo \\", None),
+        (r"cat%a\\b", "cat", b"a\\\\b\n"),
         (r"cat%x\ny", "cat", b"x\\ny\n"),
         ("cat%", "cat", b""),
     ],
@@ -188,11 +190,14 @@ def test_background_child_keeps_running_and_does_not_delay_the_record(cron, tmp_
     insert_job("j1", f"(sleep 2; echo late; touch {marker}) & echo started")
     logic._install_runner()
     proc = subprocess.Popen(logic._runner_argv("j1"), stdout=subprocess.PIPE, env={"PATH": "/usr/bin:/bin"})
+    out, _ = proc.communicate(timeout=1.5)
+    assert proc.returncode == 0 and out == b"started\n"
     run = wait_for_run("j1")
-    assert not marker.exists(), "the run must be recorded when the shell exits"
-    assert run["status"] == "success" and run["duration_ms"] < 1900
-    out, _ = proc.communicate(timeout=20)
-    assert out == b"started\nlate\n"
+    assert not marker.exists(), "the runner must exit as soon as the shell exits"
+    assert run["status"] == "success" and run["duration_ms"] < 1500
+    deadline = time.monotonic() + 5
+    while not marker.exists() and time.monotonic() < deadline:
+        time.sleep(0.1)
     assert marker.exists(), "the background child must not be killed by a closed pipe"
 
 

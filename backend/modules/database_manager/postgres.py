@@ -19,7 +19,7 @@ from typing import Any, Dict, List
 
 from core.validators import validate_db_name, validate_db_username
 
-from .provision import MockProvisioner, require_ok
+from .provision import MockProvisioner, _redact, require_ok
 
 IS_WINDOWS = os.name == "nt"
 MOCK_PG_FILE = (
@@ -206,12 +206,13 @@ class PostgresManager:
             _save_mock(MOCK_PG_USERS, users)
             return {"status": "success", "message": f"User '{username}' created (mock)."}
         for sql in (
-            _create_role_sql(username, password),
+            _NO_STATEMENT_LOG + _create_role_sql(username, password),
             _grant_database_sql(dbname, username),
+            f'\\connect "{dbname}"\nGRANT USAGE, CREATE ON SCHEMA public TO "{username}";',
         ):
             res = _psql(sql)
             if res.returncode != 0:
-                return {"status": "error", "message": res.stderr.strip()}
+                return {"status": "error", "message": _redact(res.stderr.strip(), password)}
         return {"status": "success", "message": f"User '{username}' created and granted on '{dbname}'."}
 
     @staticmethod

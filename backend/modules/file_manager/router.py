@@ -560,6 +560,11 @@ async def rename_item(req: RenameRequest, user: Dict[str, Any] = Depends(get_cur
 
 
 def _delete_path(target_path: str, user: Dict[str, Any]) -> None:
+    if recycle.is_inside_bin(target_path) or recycle.contains_bin(target_path):
+        raise HTTPException(
+            status_code=400,
+            detail="The recycle bin, and folders that contain it, cannot be deleted.",
+        )
     if _restricted(user):
         safe_fs.remove(target_path)
     elif os.path.isdir(target_path) and not os.path.islink(target_path):

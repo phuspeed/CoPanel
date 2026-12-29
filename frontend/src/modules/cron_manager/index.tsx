@@ -1,7 +1,7 @@
 /**
  * Cron Manager — Desktop sidebar shell + Classic full-page (dual UI).
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useAppShellContext } from '../../core/hooks/useAppShellContext';
 import * as Icons from 'lucide-react';
 import { api } from '../../core/platform';
@@ -298,13 +298,18 @@ export default function CronManager() {
     }
   };
 
+  const jobsSeqRef = useRef(0);
+
   const refresh = async () => {
+    const seq = ++jobsSeqRef.current;
     try {
       const list = await api<Job[]>('/api/cron_manager/jobs');
+      if (seq !== jobsSeqRef.current) return;
       setJobs(list || []);
       setError(null);
       await loadSystem();
     } catch (err: unknown) {
+      if (seq !== jobsSeqRef.current) return;
       setError(err instanceof Error ? err.message : t.loadFailed);
     }
   };
@@ -354,15 +359,27 @@ export default function CronManager() {
 
   useEffect(() => {
     if (tab !== 'jobs') return;
+    let activeController: AbortController | null = null;
     const timer = window.setInterval(
       () => {
-        api<Job[]>('/api/cron_manager/jobs')
-          .then((list) => setJobs(list || []))
+        activeController?.abort();
+        const controller = new AbortController();
+        activeController = controller;
+        const seq = ++jobsSeqRef.current;
+        api<Job[]>('/api/cron_manager/jobs', { signal: controller.signal })
+          .then((list) => {
+            if (!controller.signal.aborted && seq === jobsSeqRef.current) {
+              setJobs(list || []);
+            }
+          })
           .catch(() => undefined);
       },
       anyRunning ? 2000 : 30000,
     );
-    return () => window.clearInterval(timer);
+    return () => {
+      window.clearInterval(timer);
+      activeController?.abort();
+    };
   }, [tab, anyRunning]);
 
   const historyId = historyJob?.id;

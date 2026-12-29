@@ -271,11 +271,10 @@ def test_create_database_sql_unchanged(mysql):
 def test_create_user_sql_unchanged(mysql):
     assert DBManager.create_user("u1", "localhost", "pw", "my_db")["status"] == "success"
     assert mysql.log == [
-        "CREATE USER IF NOT EXISTS 'u1'@'localhost' IDENTIFIED BY 'pw'",
-        "ALTER USER 'u1'@'localhost' IDENTIFIED BY 'pw'",
+        "SELECT 1 FROM mysql.user WHERE User='u1'",
+        "CREATE USER 'u1'@'localhost' IDENTIFIED BY 'pw'",
         "GRANT ALL PRIVILEGES ON `my_db`.* TO 'u1'@'localhost'",
-        "CREATE USER IF NOT EXISTS 'u1'@'127.0.0.1' IDENTIFIED BY 'pw'",
-        "ALTER USER 'u1'@'127.0.0.1' IDENTIFIED BY 'pw'",
+        "CREATE USER 'u1'@'127.0.0.1' IDENTIFIED BY 'pw'",
         "GRANT ALL PRIVILEGES ON `my_db`.* TO 'u1'@'127.0.0.1'",
         "FLUSH PRIVILEGES",
     ]

@@ -6,17 +6,22 @@ It must stay standard-library only and Python 3.6 compatible.
 
     cron_runner.py <job_id>                 scheduled run, started by cron
     cron_runner.py <job_id> --run-id <n>    manual run, row created by the panel
+    cron_runner.py --restore-crontab [--db <path>]
+                                            restore plain cron lines on uninstall
 """
 import os
-import select
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
 DB_NAME = "cron_manager.db"
 MARKER = "# copanel-id="
+BLOCK_START = "# BEGIN COPANEL CRON"
+BLOCK_END = "# END COPANEL CRON"
+RUNNER_NAME = "cron_runner.py"
 HISTORY_LIMIT = 10
 OUTPUT_LIMIT = 4096
 # How long output is still collected after the job's shell has exited, when a
@@ -49,19 +54,27 @@ def ensure_history_schema(conn):
     conn.execute("CREATE INDEX IF NOT EXISTS idx_cron_runs_job ON cron_runs(job_id, id)")
 
 
+def prune_finished_runs(conn, job_id):
+    """Keep the newest HISTORY_LIMIT finished runs; never delete still-running rows."""
+    conn.execute(
+        """
+        DELETE FROM cron_runs
+        WHERE job_id = ? AND exit_code IS NOT NULL AND id NOT IN (
+            SELECT id FROM cron_runs
+            WHERE job_id = ? AND exit_code IS NOT NULL
+            ORDER BY id DESC LIMIT ?
+        )
+        """,
+        (job_id, job_id, HISTORY_LIMIT),
+    )
+
+
 def insert_run(conn, job_id, trigger, pid=None):
     cur = conn.execute(
         "INSERT INTO cron_runs (job_id, trigger, started_at, pid) VALUES (?, ?, ?, ?)",
         (job_id, trigger, time.time(), pid),
     )
-    conn.execute(
-        """
-        DELETE FROM cron_runs WHERE job_id = ? AND id NOT IN (
-            SELECT id FROM cron_runs WHERE job_id = ? ORDER BY id DESC LIMIT ?
-        )
-        """,
-        (job_id, job_id, HISTORY_LIMIT),
-    )
+    prune_finished_runs(conn, job_id)
     return cur.lastrowid
 
 
@@ -72,22 +85,24 @@ def split_cron_command(text):
     the rest is fed to stdin, where further unescaped ``%`` become newlines and
     ``\\%`` is a literal percent sign.
     """
+    # Debian Vixie cron (do_command.c): in the command part before the first
+    # unescaped %, both \% and \\ are unescaped; any other \x keeps \.
     command = []
     rest = None
     escaped = False
     for index, char in enumerate(text):
-        if escaped:
-            if char == "%":
-                command[-1] = char
-            else:
-                command.append(char)
-            escaped = False
-        elif char == "%":
+        if char == "\\" and not escaped:
+            escaped = True
+            continue
+        if char == "%" and not escaped:
             rest = text[index + 1 :]
             break
-        else:
-            command.append(char)
-            escaped = char == "\\"
+        if escaped and char not in ("%", "\\"):
+            command.append("\\")
+        escaped = False
+        command.append(char)
+    if escaped:
+        command.append("\\")
     if rest is None:
         return "".join(command), None
 
@@ -142,61 +157,47 @@ def _feed(pipe, data):
 
 
 def execute(command_text, env, on_finish):
-    """Run the job, calling ``on_finish(exit_code, output_bytes, truncated)`` once."""
+    """Run the job, calling on_finish(exit_code, output_bytes, truncated) once.
+
+    Uses an unlinked temporary file (like Debian cron) so background children
+    inheriting stdout/stderr neither keep the runner alive nor get SIGPIPE.
+    """
     command, stdin_data = split_cron_command(command_text)
     shell = env.get(b"SHELL") or b"/bin/sh"
-    read_fd, write_fd = os.pipe()
+    out_file = tempfile.TemporaryFile()
     try:
-        proc = subprocess.Popen(
-            [shell, b"-c", os.fsencode(command)],
-            stdin=None if stdin_data is None else subprocess.PIPE,
-            stdout=write_fd,
-            stderr=write_fd,
-            env=env,
-        )
-    except OSError as exc:
-        os.close(write_fd)
-        os.close(read_fd)
-        message = "cannot start {}: {}\n".format(os.fsdecode(shell), exc).encode()
-        _forward(message)
-        on_finish(127, message, False)
-        return 127
-    os.close(write_fd)
-    if stdin_data is not None:
-        threading.Thread(target=_feed, args=(proc.stdin, stdin_data), daemon=True).start()
-
-    tail = bytearray()
-    total = 0
-    exited_at = None
-    finished = []
-
-    def finish():
+        try:
+            proc = subprocess.Popen(
+                [shell, b"-c", os.fsencode(command)],
+                stdin=None if stdin_data is None else subprocess.PIPE,
+                stdout=out_file,
+                stderr=out_file,
+                env=env,
+            )
+        except OSError as exc:
+            message = "cannot start {}: {}\n".format(os.fsdecode(shell), exc).encode()
+            _forward(message)
+            on_finish(127, message, False)
+            return 127
+        if stdin_data is not None:
+            threading.Thread(target=_feed, args=(proc.stdin, stdin_data), daemon=True).start()
+        proc.wait()
         code = proc.returncode if proc.returncode >= 0 else 128 - proc.returncode
-        finished.append(code)
-        on_finish(code, bytes(tail), total > OUTPUT_LIMIT)
-
-    # The pipe is read until EOF even after the job is recorded: closing it
-    # early would kill background children with SIGPIPE, which cron never does.
-    while True:
-        if select.select([read_fd], [], [], 0.2)[0]:
-            chunk = os.read(read_fd, 65536)
+        out_file.seek(0)
+        tail = bytearray()
+        total = 0
+        while True:
+            chunk = out_file.read(65536)
             if not chunk:
                 break
             _forward(chunk)
-            if not finished:
-                total += len(chunk)
-                tail.extend(chunk)
-                del tail[:-OUTPUT_LIMIT]
-        if not finished and proc.poll() is not None:
-            now = time.monotonic()
-            exited_at = exited_at or now
-            if now - exited_at >= DRAIN_SECONDS or not select.select([read_fd], [], [], 0)[0]:
-                finish()
-    os.close(read_fd)
-    proc.wait()
-    if not finished:
-        finish()
-    return finished[0]
+            total += len(chunk)
+            tail.extend(chunk)
+            del tail[:-OUTPUT_LIMIT]
+        on_finish(code, bytes(tail), total > OUTPUT_LIMIT)
+        return code
+    finally:
+        out_file.close()
 
 
 def _record(db_path, action):
@@ -213,7 +214,85 @@ def _record(db_path, action):
         return None
 
 
+def restore_crontab_text(content, jobs):
+    """Rewrite converted runner lines inside CoPanel blocks back to plain cron lines."""
+    lines = content.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    in_block = False
+    restored = 0
+    for idx, line in enumerate(lines):
+        stripped = line.strip()
+        if stripped == BLOCK_START:
+            in_block = True
+            continue
+        if stripped == BLOCK_END:
+            in_block = False
+            continue
+        if not in_block or stripped.startswith("#"):
+            continue
+        marker_pos = line.rfind(MARKER)
+        if marker_pos < 0 or RUNNER_NAME not in line[:marker_pos]:
+            continue
+        job_id = line[marker_pos + len(MARKER) :].strip()
+        job = jobs.get(job_id)
+        if not job:
+            continue
+        schedule = " ".join(str(job[k]) for k in ("minute", "hour", "day", "month", "weekday"))
+        lines[idx] = "{} {} {}{}".format(schedule, job["command"], MARKER, job_id)
+        restored += 1
+    return "".join(l + "\n" for l in lines), restored
+
+
+def restore_crontab(db_path):
+    """Restore converted CoPanel cron lines in the current crontab to plain lines."""
+    res = subprocess.run(["crontab", "-l"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if res.returncode != 0:
+        err = res.stderr.decode("utf-8", "replace").strip()
+        if "no crontab" in err.lower():
+            return 0
+        sys.stderr.write("CoPanel cron: failed to read crontab: {}\n".format(err or res.returncode))
+        return 1
+    try:
+        conn = connect(db_path)
+        try:
+            rows = conn.execute(
+                "SELECT id, minute, hour, day, month, weekday, command FROM cron_jobs"
+            ).fetchall()
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        sys.stderr.write("CoPanel cron: cannot read {}: {}\n".format(db_path, exc))
+        return 1
+    jobs = {r["id"]: dict(r) for r in rows}
+    if not jobs:
+        return 0
+    content = res.stdout.decode("utf-8", "surrogateescape")
+    updated, restored = restore_crontab_text(content, jobs)
+    if restored == 0:
+        return 0
+    proc = subprocess.run(
+        ["crontab", "-"],
+        input=updated.encode("utf-8", "surrogateescape"),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    if proc.returncode != 0:
+        err = proc.stderr.decode("utf-8", "replace").strip()
+        sys.stderr.write("CoPanel cron: failed to write crontab: {}\n".format(err or proc.returncode))
+        return 1
+    return 0
+
+
 def main(argv, db_path=None):
+    if argv and argv[0] == "--restore-crontab":
+        if len(argv) == 3 and argv[1] == "--db":
+            db_path = argv[2]
+        elif len(argv) != 1:
+            sys.stderr.write("usage: cron_runner.py --restore-crontab [--db <path>]\n")
+            return 2
+        db_path = db_path or os.path.join(os.path.dirname(os.path.abspath(__file__)), DB_NAME)
+        return restore_crontab(db_path)
     if len(argv) not in (1, 3) or (len(argv) == 3 and argv[1] != "--run-id"):
         sys.stderr.write("usage: cron_runner.py <job_id> [--run-id <n>]\n")
         return 2
@@ -242,13 +321,15 @@ def main(argv, db_path=None):
 
     def on_finish(exit_code, output, truncated):
         duration_ms = int((time.monotonic() - started) * 1000)
-        _record(
-            db_path,
-            lambda c: c.execute(
+
+        def _finish(conn):
+            conn.execute(
                 "UPDATE cron_runs SET duration_ms = ?, exit_code = ?, output = ?, truncated = ? WHERE id = ?",
                 (duration_ms, exit_code, output.decode("utf-8", "replace"), int(truncated), run_id),
-            ),
-        )
+            )
+            prune_finished_runs(conn, job_id)
+
+        _record(db_path, _finish)
 
     # The trailing marker is part of what cron has always executed (it matters
     # for commands using % or ending in a backslash), so it is kept verbatim.
