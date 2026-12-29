@@ -217,22 +217,41 @@
             .grid { grid-template-columns: repeat(2, 1fr); }
         }
         @media (max-width: 600px) {
-            .wrap { width: min(1120px, 100% - 32px); }
-            nav { height: 60px; }
-            .nav-links a { padding: 8px 8px; }
+            .wrap { width: calc(100% - 40px); }
+            nav { height: 60px; gap: 12px; }
+            .brand { flex-shrink: 0; }
+            .nav-links a:not(.gh) { display: none; }
+            .nav-links a { padding: 8px 12px; }
             .nav-links a.gh { margin-left: 0; }
             .hero { padding: 64px 0 52px; }
-            h1 { letter-spacing: -.035em; font-size: clamp(2.1rem, 9.6vw, 2.6rem); }
-            h1 span { white-space: nowrap; }
-            .install { flex-wrap: wrap; padding: 14px 14px 12px; gap: 12px; }
-            .install code { font-size: .8rem; white-space: normal; overflow-wrap: anywhere; text-align: center; }
-            .install .prompt { display: none; }
-            .copy-btn { width: 100%; justify-content: center; }
+            h1 { max-width: 100%; letter-spacing: -.035em; font-size: clamp(2rem, 9.2vw, 2.6rem); line-height: 1.15; text-wrap: balance; }
+            h1 span { white-space: normal; }
+            .install {
+                display: grid;
+                grid-template-columns: auto minmax(0, 1fr);
+                align-items: start;
+                padding: 16px 12px 12px 14px;
+                gap: 14px 10px;
+            }
+            .install .prompt { display: block; font-size: .8rem; line-height: 1.65; }
+            .install code {
+                min-width: 0;
+                font-size: .8rem;
+                line-height: 1.65;
+                white-space: normal;
+                overflow-wrap: normal;
+                word-break: normal;
+                text-align: left;
+            }
+            .install code .seg { display: block; overflow-wrap: anywhere; }
+            .copy-btn { grid-column: 1 / -1; width: 100%; justify-content: center; }
+            .actions { width: 100%; }
             .actions .btn { flex: 1 1 auto; justify-content: center; }
             .grid { grid-template-columns: 1fr; }
             .feature { padding: 22px 20px 24px; }
             .features { padding-bottom: 64px; }
             .foot { justify-content: center; text-align: center; }
+            .foot-links { flex-wrap: wrap; justify-content: center; gap: 12px 20px; }
         }
         @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
     </style>
@@ -275,7 +294,7 @@
 
             <div class="install">
                 <span class="prompt" aria-hidden="true">$</span>
-                <code id="install-cmd">curl -fsSL https://copanel.io.vn/install.sh | sudo bash</code>
+                <code id="install-cmd"><span class="seg">curl -fsSL</span> <span class="seg">https://copanel.io.vn/install.sh</span> <span class="seg">| sudo bash</span></code>
                 <button class="copy-btn" id="copy-btn" type="button" onclick="copyInstall()" aria-label="Sao chép lệnh cài đặt">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>
                     <span class="copy-label">Sao chép</span>
@@ -332,7 +351,7 @@
         <div class="foot wrap">
             <a href="/" class="brand">
                 <img src="/favicon.svg" width="26" height="26" alt="">
-                <span>CoPanel</span>
+                <span>Cỏ Panel</span>
             </a>
             <p>© 2026 CoPanel Open Source Project</p>
             <div class="foot-links">
