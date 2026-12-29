@@ -26,9 +26,10 @@ from core.validators import (
 )
 from pydantic import BaseModel, Field
 
-from . import logic
+from . import logic, site_routes
 
-router = APIRouter(dependencies=[Depends(require_module("web_manager"))])
+router = APIRouter(dependencies=[Depends(site_routes.web_manager_access)])
+router.include_router(site_routes.router)
 
 IS_WINDOWS = logic.IS_WINDOWS
 ensure_nginx_dirs = logic.ensure_nginx_dirs
@@ -1334,6 +1335,11 @@ class SavePHPIniRequest(BaseModel):
 @router.get("/php/versions")
 def get_php_versions_endpoint() -> Dict[str, Any]:
     payload = logic.get_php_versions_meta()
+    try:
+        # Same pick Site Wizard makes for "auto".
+        payload["suggested"] = logic.resolve_php_version("auto")
+    except RuntimeError:
+        payload["suggested"] = payload.get("active", "")
     return {"status": "success", **payload}
 
 

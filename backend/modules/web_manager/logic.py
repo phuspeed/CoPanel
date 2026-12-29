@@ -1422,9 +1422,19 @@ def toggle_php_module(version: str, module: str, enable: bool) -> Dict[str, Any]
         return {"status": "error", "message": str(e)}
 
 
+def php_fpm_ini_path(version: str) -> Path:
+    """php.ini of one PHP-FPM; Alma/RHEL keep a single /etc/php.ini."""
+    if IS_WINDOWS:
+        return Path(f"./test_nginx/php_{version}_fpm_php.ini")
+    path = Path(f"/etc/php/{version}/fpm/php.ini")
+    if not path.exists() and Path("/etc/php.ini").is_file() and _php_cli_version() == version:
+        return Path("/etc/php.ini")
+    return path
+
+
 def get_php_ini(version: str) -> str:
     version = _validate_php_version(version)
-    ini_path = Path(f"/etc/php/{version}/fpm/php.ini") if not IS_WINDOWS else Path(f"./test_nginx/php_{version}_fpm_php.ini")
+    ini_path = php_fpm_ini_path(version)
     if ini_path.exists():
         return ini_path.read_text(encoding="utf-8", errors="ignore")
     sample = f"""; Sample php.ini for PHP {version}
@@ -1445,7 +1455,7 @@ display_errors = Off
 def save_php_ini(version: str, content: str) -> Dict[str, Any]:
     if version not in PHP_SUPPORTED_VERSIONS:
         return {"status": "error", "message": "Unsupported PHP version selected."}
-    ini_path = Path(f"/etc/php/{version}/fpm/php.ini") if not IS_WINDOWS else Path(f"./test_nginx/php_{version}_fpm_php.ini")
+    ini_path = php_fpm_ini_path(version)
     try:
         ini_path.parent.mkdir(parents=True, exist_ok=True)
         ini_path.write_text(content, encoding="utf-8")

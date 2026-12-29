@@ -1,8 +1,9 @@
 /**
- * PHP management panel — versions, extensions, php.ini (embedded in Web Manager).
+ * PHP management panel — versions, extensions, limits and php.ini (embedded in Web Manager).
  */
 import { useState, useEffect, useMemo } from 'react';
 import * as Icons from 'lucide-react';
+import PhpLimitsCard from './PhpLimitsCard';
 
 const INSTALLABLE_VERSIONS = ['7.4', '8.0', '8.1', '8.2', '8.3', '8.4'];
 const API = '/api/web_manager/php';
@@ -18,7 +19,7 @@ const ALL_PHP_MODULES = [
   'imagick', 'xdebug', 'memcached', 'mongodb', 'apcu',
 ];
 
-type Tab = 'versions' | 'modules' | 'ini';
+type Tab = 'versions' | 'modules' | 'limits';
 type ModuleState = Record<string, boolean>;
 
 interface InstalledVersion {
@@ -35,7 +36,8 @@ interface Props {
 export default function PhpManagerPanel({ isDark, language, authHeaders }: Props) {
   const [tab, setTab] = useState<Tab>('versions');
   const [versions, setVersions] = useState<InstalledVersion[]>([]);
-  const [selectedVersion, setSelectedVersion] = useState<string>('8.2');
+  const [selectedVersion, setSelectedVersion] = useState<string>('');
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const [moduleStates, setModuleStates] = useState<ModuleState>({});
   const [moduleSearch, setModuleSearch] = useState('');
   const [moduleFilter, setModuleFilter] = useState<'all' | 'enabled' | 'disabled'>('all');
@@ -50,7 +52,8 @@ export default function PhpManagerPanel({ isDark, language, authHeaders }: Props
     en: {
       tabVersions: 'Versions',
       tabModules: 'Extensions',
-      tabIni: 'php.ini',
+      tabLimits: 'Limits',
+      advanced: 'Advanced',
       install: 'Install',
       uninstall: 'Remove',
       setActive: 'Set Active',
@@ -71,7 +74,8 @@ export default function PhpManagerPanel({ isDark, language, authHeaders }: Props
     vi: {
       tabVersions: 'Phiên bản',
       tabModules: 'Extensions',
-      tabIni: 'php.ini',
+      tabLimits: 'Giới hạn',
+      advanced: 'Nâng cao',
       install: 'Cài đặt',
       uninstall: 'Gỡ',
       setActive: 'Đặt mặc định',
@@ -125,8 +129,8 @@ export default function PhpManagerPanel({ isDark, language, authHeaders }: Props
                 : 'available',
         })),
       );
-      if (active) setSelectedVersion((prev) => prev || active);
-      else if (installed[0]) setSelectedVersion(installed[0]);
+      const suggested = installed.includes(data.suggested) ? data.suggested : active;
+      setSelectedVersion((prev) => prev || suggested || INSTALLABLE_VERSIONS[INSTALLABLE_VERSIONS.length - 1]);
     } catch {
       showMsg(tr.loadFailed, 'err');
     } finally {
@@ -174,9 +178,10 @@ export default function PhpManagerPanel({ isDark, language, authHeaders }: Props
   }, []);
 
   useEffect(() => {
+    if (!selectedVersion) return;
     if (tab === 'modules') fetchModules(selectedVersion);
-    if (tab === 'ini') fetchIni(selectedVersion);
-  }, [tab, selectedVersion]);
+    if (tab === 'limits' && showAdvanced) fetchIni(selectedVersion);
+  }, [tab, selectedVersion, showAdvanced]);
 
   const handleInstall = async (ver: string) => {
     setInstalling(ver);
@@ -192,7 +197,7 @@ export default function PhpManagerPanel({ isDark, language, authHeaders }: Props
       if (res.ok) {
         await fetchVersions();
         if (tab === 'modules') fetchModules(selectedVersion);
-        if (tab === 'ini') fetchIni(selectedVersion);
+        if (tab === 'limits' && showAdvanced) fetchIni(selectedVersion);
       }
     } catch {
       showMsg('Connection error.', 'err');
@@ -211,7 +216,7 @@ export default function PhpManagerPanel({ isDark, language, authHeaders }: Props
       if (res.ok) {
         await fetchVersions();
         if (tab === 'modules') fetchModules(selectedVersion);
-        if (tab === 'ini') fetchIni(selectedVersion);
+        if (tab === 'limits' && showAdvanced) fetchIni(selectedVersion);
       }
     } catch {
       showMsg('Connection error.', 'err');
@@ -273,7 +278,7 @@ export default function PhpManagerPanel({ isDark, language, authHeaders }: Props
         body: JSON.stringify({ content: phpIniContent }),
       });
       const d = await res.json();
-      showMsg(d.message || 'Saved.', res.ok ? 'ok' : 'err');
+      showMsg(d.message || d.error?.message || (res.ok ? 'Saved.' : 'Failed.'), res.ok ? 'ok' : 'err');
     } catch {
       showMsg('Connection error.', 'err');
     } finally {
@@ -377,10 +382,10 @@ export default function PhpManagerPanel({ isDark, language, authHeaders }: Props
             {tr.tabModules}
           </span>
         </button>
-        <button type="button" className={tabCls('ini')} onClick={() => setTab('ini')}>
+        <button type="button" className={tabCls('limits')} onClick={() => setTab('limits')}>
           <span className="flex items-center gap-1.5">
-            <Icons.FileText className="w-3.5 h-3.5" />
-            {tr.tabIni}
+            <Icons.Gauge className="w-3.5 h-3.5" />
+            {tr.tabLimits}
           </span>
         </button>
       </div>
@@ -624,56 +629,73 @@ export default function PhpManagerPanel({ isDark, language, authHeaders }: Props
         </div>
       )}
 
-      {tab === 'ini' && (
+      {tab === 'limits' && (
         <div className={`${card} space-y-4`}>
-          <h3
-            className={`text-xs font-bold uppercase tracking-wider flex items-center gap-2 ${
-              isDark ? 'text-slate-300' : 'text-slate-600'
+          <PhpLimitsCard
+            version={selectedVersion}
+            isDark={isDark}
+            language={language}
+            onSaved={() => {
+              if (showAdvanced) fetchIni(selectedVersion);
+            }}
+          />
+
+          <button
+            type="button"
+            onClick={() => setShowAdvanced((v) => !v)}
+            aria-expanded={showAdvanced}
+            className={`flex w-full items-center gap-1.5 border-t pt-4 text-xs font-semibold ${
+              isDark ? 'border-slate-800 text-slate-400 hover:text-slate-200' : 'border-slate-100 text-slate-500 hover:text-slate-700'
             }`}
           >
-            <Icons.FileText className={`w-4 h-4 ${isDark ? 'text-blue-400' : 'text-blue-600'}`} />
-            php.ini — PHP {selectedVersion}
-          </h3>
-          {loading ? (
-            <div className="flex items-center gap-2 text-xs text-slate-400 py-6">
-              <Icons.Loader className="w-4 h-4 animate-spin text-blue-500" /> {tr.loading}
+            {showAdvanced ? <Icons.ChevronDown className="w-3.5 h-3.5" /> : <Icons.ChevronRight className="w-3.5 h-3.5" />}
+            {tr.advanced} — php.ini
+          </button>
+
+          {showAdvanced && (
+            <div className="space-y-4">
+              {loading ? (
+                <div className="flex items-center gap-2 text-xs text-slate-400 py-6">
+                  <Icons.Loader className="w-4 h-4 animate-spin text-blue-500" /> {tr.loading}
+                </div>
+              ) : (
+                <>
+                  <textarea
+                    value={phpIniContent}
+                    onChange={(e) => setPhpIniContent(e.target.value)}
+                    rows={22}
+                    spellCheck={false}
+                    className={`w-full border rounded-xl px-4 py-3 font-mono text-xs focus:outline-none focus:border-blue-500 transition resize-none ${
+                      isDark
+                        ? 'bg-slate-950/80 border-slate-800 text-slate-200 hover:border-slate-700'
+                        : 'bg-slate-50 border-slate-200 text-slate-800'
+                    }`}
+                  />
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => fetchIni(selectedVersion)}
+                      className={btn(
+                        isDark
+                          ? 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
+                          : 'bg-slate-100 border-slate-200 text-slate-600 hover:bg-slate-200',
+                      )}
+                    >
+                      <Icons.RefreshCw className="w-3.5 h-3.5" /> Reset
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleSaveIni}
+                      disabled={saving}
+                      className="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-xs font-semibold transition flex items-center gap-1.5 shadow"
+                    >
+                      {saving ? <Icons.Loader className="w-3.5 h-3.5 animate-spin" /> : <Icons.Save className="w-3.5 h-3.5" />}
+                      {saving ? tr.saving : tr.saveIni}
+                    </button>
+                  </div>
+                </>
+              )}
             </div>
-          ) : (
-            <>
-              <textarea
-                value={phpIniContent}
-                onChange={(e) => setPhpIniContent(e.target.value)}
-                rows={22}
-                spellCheck={false}
-                className={`w-full border rounded-xl px-4 py-3 font-mono text-xs focus:outline-none focus:border-blue-500 transition resize-none ${
-                  isDark
-                    ? 'bg-slate-950/80 border-slate-800 text-slate-200 hover:border-slate-700'
-                    : 'bg-slate-50 border-slate-200 text-slate-800'
-                }`}
-              />
-              <div className="flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => fetchIni(selectedVersion)}
-                  className={btn(
-                    isDark
-                      ? 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
-                      : 'bg-slate-100 border-slate-200 text-slate-600 hover:bg-slate-200',
-                  )}
-                >
-                  <Icons.RefreshCw className="w-3.5 h-3.5" /> Reset
-                </button>
-                <button
-                  type="button"
-                  onClick={handleSaveIni}
-                  disabled={saving}
-                  className="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-xs font-semibold transition flex items-center gap-1.5 shadow"
-                >
-                  {saving ? <Icons.Loader className="w-3.5 h-3.5 animate-spin" /> : <Icons.Save className="w-3.5 h-3.5" />}
-                  {saving ? tr.saving : tr.saveIni}
-                </button>
-              </div>
-            </>
           )}
         </div>
       )}
