@@ -19,7 +19,27 @@ interface Job {
   command: string;
   managed: boolean;
   is_active?: boolean;
+  next_run?: string | null;
+  last_run?: Run | null;
 }
+
+interface Run {
+  id: number;
+  trigger: 'schedule' | 'manual';
+  status: 'running' | 'success' | 'failed' | 'interrupted';
+  started_at: string;
+  duration_ms: number | null;
+  exit_code: number | null;
+  output: string;
+  truncated: boolean;
+}
+
+const RUN_TONE: Record<Run['status'], string> = {
+  success: 'text-emerald-600 dark:text-emerald-400',
+  failed: 'text-red-600 dark:text-red-400',
+  running: 'text-blue-600 dark:text-blue-400',
+  interrupted: 'text-amber-600 dark:text-amber-400',
+};
 
 const EMPTY: Job = {
   minute: '*',
@@ -83,6 +103,27 @@ const COPY = {
     addFailed: 'Failed to add cron job',
     removeFailed: 'Failed to remove cron job',
     stateFailed: 'Failed to update cron job state',
+    tabEdit: 'Edit Job',
+    edit: 'Edit',
+    editing: 'Editing',
+    save: 'Save',
+    editFailed: 'Failed to save cron job',
+    runNow: 'Run now',
+    runFailed: 'Failed to start the job',
+    alreadyRunning: 'This job is already running.',
+    history: 'Run history',
+    historyFailed: 'Failed to load run history',
+    historyEmpty: 'No runs recorded yet.',
+    historyNote: 'The last 10 runs are kept.',
+    lastRun: 'Last run',
+    paused: 'Paused',
+    serverTime: 'Server time',
+    timezoneNote: 'Times are shown in your time zone. Schedules run on server time',
+    exitCode: 'exit',
+    noOutput: 'No output.',
+    truncated: 'Only the end of the output is kept.',
+    status: { success: 'OK', failed: 'Failed', running: 'Running', interrupted: 'Interrupted' },
+    trigger: { schedule: 'Scheduled', manual: 'Run now' },
     storePath: 'Managed jobs store: /opt/copanel/config/cron_manager.db',
     modes: {
       every_x_minutes: 'Every X min',
@@ -123,6 +164,27 @@ const COPY = {
     addFailed: 'Thêm cron job thất bại',
     removeFailed: 'Xóa cron job thất bại',
     stateFailed: 'Cập nhật trạng thái thất bại',
+    tabEdit: 'Sửa Job',
+    edit: 'Sửa',
+    editing: 'Đang sửa',
+    save: 'Lưu',
+    editFailed: 'Lưu cron job thất bại',
+    runNow: 'Chạy ngay',
+    runFailed: 'Không chạy được job',
+    alreadyRunning: 'Job này đang chạy.',
+    history: 'Lịch sử chạy',
+    historyFailed: 'Không tải được lịch sử chạy',
+    historyEmpty: 'Chưa có lần chạy nào.',
+    historyNote: 'Chỉ giữ 10 lần chạy gần nhất.',
+    lastRun: 'Lần cuối',
+    paused: 'Tạm dừng',
+    serverTime: 'Giờ máy chủ',
+    timezoneNote: 'Thời gian hiển thị theo múi giờ của bạn. Lịch chạy theo giờ máy chủ',
+    exitCode: 'mã thoát',
+    noOutput: 'Không có output.',
+    truncated: 'Chỉ giữ phần cuối của output.',
+    status: { success: 'Thành công', failed: 'Lỗi', running: 'Đang chạy', interrupted: 'Bị ngắt' },
+    trigger: { schedule: 'Theo lịch', manual: 'Chạy tay' },
     storePath: 'Lưu job: /opt/copanel/config/cron_manager.db',
     modes: {
       every_x_minutes: 'Mỗi X phút',
@@ -167,74 +229,27 @@ function buildScheduleFromBuilder(builder: BuilderState): Pick<Job, 'minute' | '
   }
 }
 
-function parseSimpleCronPart(value: string, min: number, max: number): Set<number> | null {
-  const raw = (value || '').trim();
-  if (!raw || raw === '*') return null;
-  const out = new Set<number>();
-  const segments = raw.split(',');
-  for (const seg0 of segments) {
-    const seg = seg0.trim();
-    if (!seg) continue;
-    if (seg.includes('/')) {
-      const [base, stepStr] = seg.split('/');
-      const step = Number(stepStr);
-      if (!Number.isFinite(step) || step <= 0) return null;
-      let start = min;
-      let end = max;
-      if (base && base !== '*') {
-        if (base.includes('-')) {
-          const [a, b] = base.split('-').map(Number);
-          if (!Number.isFinite(a) || !Number.isFinite(b)) return null;
-          start = clamp(a, min, max);
-          end = clamp(b, min, max);
-        } else {
-          const n = Number(base);
-          if (!Number.isFinite(n)) return null;
-          start = clamp(n, min, max);
-        }
-      }
-      for (let i = start; i <= end; i += step) out.add(i);
-      continue;
-    }
-    if (seg.includes('-')) {
-      const [a, b] = seg.split('-').map(Number);
-      if (!Number.isFinite(a) || !Number.isFinite(b)) return null;
-      for (let i = clamp(a, min, max); i <= clamp(b, min, max); i++) out.add(i);
-      continue;
-    }
-    const n = Number(seg);
-    if (!Number.isFinite(n)) return null;
-    out.add(clamp(n, min, max));
-  }
-  return out.size ? out : null;
+function builderFromSchedule(job: Pick<Job, 'minute' | 'hour' | 'day' | 'month' | 'weekday'>): BuilderState {
+  const base: BuilderState = {
+    ...DEFAULT_BUILDER,
+    intervalMinutes: Number(job.minute.replace('*/', '')) || DEFAULT_BUILDER.intervalMinutes,
+    minute: Number(job.minute) || 0,
+    hour: Number(job.hour) || 0,
+    weekday: Number(job.weekday) || 0,
+    dayOfMonth: Number(job.day) || 1,
+  };
+  const modes: ScheduleMode[] = ['every_x_minutes', 'hourly', 'daily', 'weekdays', 'weekends', 'weekly', 'monthly'];
+  const mode = modes.find((candidate) => {
+    const built = buildScheduleFromBuilder({ ...base, mode: candidate });
+    return (['minute', 'hour', 'day', 'month', 'weekday'] as const).every((field) => built[field] === job[field]);
+  });
+  return { ...base, mode: mode ?? 'custom' };
 }
 
-function getNextRunTime(job: Pick<Job, 'minute' | 'hour' | 'day' | 'month' | 'weekday'>): Date | null {
-  const minutes = parseSimpleCronPart(job.minute, 0, 59);
-  const hours = parseSimpleCronPart(job.hour, 0, 23);
-  const days = parseSimpleCronPart(job.day, 1, 31);
-  const months = parseSimpleCronPart(job.month, 1, 12);
-  const weekdays = parseSimpleCronPart(job.weekday, 0, 6);
-  const now = new Date();
-  const probe = new Date(now.getTime());
-  probe.setSeconds(0, 0);
-  probe.setMinutes(probe.getMinutes() + 1);
-  for (let i = 0; i < 60 * 24 * 400; i++) {
-    const m = probe.getMinutes();
-    const h = probe.getHours();
-    const d = probe.getDate();
-    const mo = probe.getMonth() + 1;
-    const w = probe.getDay();
-    const ok =
-      (!minutes || minutes.has(m)) &&
-      (!hours || hours.has(h)) &&
-      (!days || days.has(d)) &&
-      (!months || months.has(mo)) &&
-      (!weekdays || weekdays.has(w));
-    if (ok) return new Date(probe.getTime());
-    probe.setMinutes(probe.getMinutes() + 1);
-  }
-  return null;
+function formatDuration(ms: number): string {
+  if (ms < 1000) return `${ms} ms`;
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)} s`;
+  return `${Math.floor(ms / 60_000)}m ${Math.round((ms % 60_000) / 1000)}s`;
 }
 
 export default function CronManager() {
@@ -255,6 +270,10 @@ export default function CronManager() {
   } | null>(null);
   const [busy, setBusy] = useState(false);
   const [removeId, setRemoveId] = useState<string | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [historyJob, setHistoryJob] = useState<Job | null>(null);
+  const [runs, setRuns] = useState<Run[] | null>(null);
+  const [preview, setPreview] = useState<string | null>(null);
 
   const panel = isDark ? 'bg-slate-900/60 border-slate-700' : 'bg-white border-slate-200';
   const muted = isDark ? 'text-slate-400' : 'text-slate-500';
@@ -314,22 +333,128 @@ export default function CronManager() {
     setDraft((prev) => ({ ...prev, ...schedule }));
   }, [builder]);
 
-  async function add() {
+  useEffect(() => {
+    const controller = new AbortController();
+    const { minute, hour, day, month, weekday } = draft;
+    const query = new URLSearchParams({ minute, hour, day, month, weekday });
+    const timer = window.setTimeout(() => {
+      api<{ next_run: string | null }>(`/api/cron_manager/next-run?${query}`, { signal: controller.signal })
+        .then((res) => setPreview(res.next_run))
+        .catch(() => {
+          if (!controller.signal.aborted) setPreview(null);
+        });
+    }, 250);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [draft.minute, draft.hour, draft.day, draft.month, draft.weekday]);
+
+  const anyRunning = jobs.some((j) => j.last_run?.status === 'running');
+
+  useEffect(() => {
+    if (tab !== 'jobs') return;
+    const timer = window.setInterval(
+      () => {
+        api<Job[]>('/api/cron_manager/jobs')
+          .then((list) => setJobs(list || []))
+          .catch(() => undefined);
+      },
+      anyRunning ? 2000 : 30000,
+    );
+    return () => window.clearInterval(timer);
+  }, [tab, anyRunning]);
+
+  const historyId = historyJob?.id;
+  const historyRunning = runs?.some((r) => r.status === 'running') ?? false;
+
+  useEffect(() => {
+    if (!historyId) return;
+    let stale = false;
+    const load = () =>
+      api<Run[]>(`/api/cron_manager/jobs/${historyId}/runs`)
+        .then((list) => {
+          if (!stale) setRuns(list);
+        })
+        .catch((err: unknown) => {
+          if (stale) return;
+          setError(err instanceof Error ? err.message : t.historyFailed);
+          setHistoryJob(null);
+        });
+    load();
+    const timer = window.setInterval(load, historyRunning ? 2000 : 15000);
+    return () => {
+      stale = true;
+      window.clearInterval(timer);
+    };
+  }, [historyId, historyRunning, t]);
+
+  function resetForm() {
+    setEditingId(null);
+    setDraft({ ...EMPTY });
+    setBuilder({ ...DEFAULT_BUILDER });
+  }
+
+  function startEdit(job: Job) {
+    if (!job.id) return;
+    setEditingId(job.id);
+    setDraft({ ...job });
+    setBuilder(builderFromSchedule(job));
+    setTab('create');
+  }
+
+  async function submit() {
     if (!draft.command.trim()) return;
+    const { minute, hour, day, month, weekday, command } = draft;
+    const body = { minute, hour, day, month, weekday, command };
     try {
-      await api('/api/cron_manager/jobs', { method: 'POST', body: draft });
-      setDraft({ ...EMPTY });
+      if (editingId) {
+        await api(`/api/cron_manager/jobs/${editingId}`, { method: 'PUT', body });
+      } else {
+        await api('/api/cron_manager/jobs', { method: 'POST', body });
+      }
+      resetForm();
       setTab('jobs');
       refresh();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : t.addFailed);
+      setError(err instanceof Error ? err.message : editingId ? t.editFailed : t.addFailed);
     }
+  }
+
+  async function runNow(id: string) {
+    try {
+      await api(`/api/cron_manager/jobs/${id}/run`, { method: 'POST' });
+      refresh();
+    } catch (err: unknown) {
+      if ((err as { code?: string }).code === 'ALREADY_RUNNING') setError(t.alreadyRunning);
+      else setError(err instanceof Error ? err.message : t.runFailed);
+    }
+  }
+
+  function openHistory(job: Job) {
+    setRuns(null);
+    setHistoryJob(job);
+  }
+
+  function formatTime(iso: string): string {
+    return new Date(iso).toLocaleString(language === 'vi' ? 'vi-VN' : 'en-GB', {
+      weekday: 'short',
+      day: '2-digit',
+      month: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  }
+
+  function serverTimeTitle(iso: string): string {
+    return `${t.serverTime}: ${iso.slice(0, 16).replace('T', ' ')} (UTC${iso.slice(-6)})`;
   }
 
   async function remove(id: string) {
     setBusy(true);
     try {
       await api(`/api/cron_manager/jobs/${id}`, { method: 'DELETE' });
+      if (id === editingId) resetForm();
       refresh();
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : t.removeFailed);
@@ -375,8 +500,21 @@ export default function CronManager() {
     return 'Custom schedule';
   }
 
+  const serverSample = jobs.find((j) => j.next_run)?.next_run;
+
+  function timezoneNote(iso: string | null | undefined) {
+    if (!iso) return null;
+    const match = /([+-])(\d\d):(\d\d)$/.exec(iso);
+    if (!match) return null;
+    const serverOffset = (match[1] === '-' ? -1 : 1) * (Number(match[2]) * 60 + Number(match[3]));
+    if (serverOffset === -new Date(iso).getTimezoneOffset()) return null;
+    return `${t.timezoneNote} (UTC${match[0]}).`;
+  }
+
+  const iconBtn = `p-1.5 rounded-lg disabled:opacity-40 ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`;
+
   const tabs: { id: Tab; label: string; icon: keyof typeof Icons }[] = [
-    { id: 'create', label: t.tabCreate, icon: 'PlusCircle' },
+    { id: 'create', label: editingId ? t.tabEdit : t.tabCreate, icon: editingId ? 'Pencil' : 'PlusCircle' },
     { id: 'jobs', label: `${t.tabJobs} (${jobs.length})`, icon: 'List' },
   ];
 
@@ -463,6 +601,24 @@ export default function CronManager() {
           <main className="flex-1 min-h-0 overflow-y-auto p-4">
             {tab === 'create' && (
               <section className={`rounded-2xl border p-4 space-y-4 ${panel}`}>
+                {editingId && (
+                  <div className="flex items-center justify-between gap-3 rounded-xl border border-blue-500/40 bg-blue-500/10 px-3 py-2 text-xs">
+                    <span className="min-w-0 truncate">
+                      <span className="font-bold">{t.editing}:</span>{' '}
+                      <span className="font-mono">{jobs.find((j) => j.id === editingId)?.command}</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        resetForm();
+                        setTab('jobs');
+                      }}
+                      className={`shrink-0 px-3 py-1 rounded-lg border font-bold ${btnSecondary}`}
+                    >
+                      {t.cancel}
+                    </button>
+                  </div>
+                )}
                 <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
                   {(
                     [
@@ -609,13 +765,11 @@ export default function CronManager() {
                   </p>
                   <p className={`text-[0.6875rem] mt-1 ${muted}`}>
                     {t.nextRun}:{' '}
-                    <span className="font-semibold">
-                      {(() => {
-                        const next = getNextRunTime(draft);
-                        return next ? next.toLocaleString() : t.unavailable;
-                      })()}
+                    <span className="font-semibold" title={preview ? serverTimeTitle(preview) : undefined}>
+                      {preview ? formatTime(preview) : t.unavailable}
                     </span>
                   </p>
+                  {timezoneNote(preview) && <p className={`text-[0.6875rem] mt-1 ${muted}`}>{timezoneNote(preview)}</p>}
                 </div>
 
                 <div className="flex gap-2">
@@ -627,10 +781,10 @@ export default function CronManager() {
                   />
                   <button
                     type="button"
-                    onClick={add}
+                    onClick={submit}
                     className="shrink-0 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-bold px-4"
                   >
-                    {t.add}
+                    {editingId ? t.save : t.add}
                   </button>
                 </div>
               </section>
@@ -642,17 +796,61 @@ export default function CronManager() {
                   <p className={`px-4 py-6 text-xs text-center ${muted}`}>{t.noJobs}</p>
                 ) : (
                   jobs.map((j, i) => (
-                    <div key={j.id || i} className="flex items-center justify-between gap-3 px-4 py-3 text-sm font-mono">
-                      <span className={`text-xs ${muted}`}>
-                        {j.minute} {j.hour} {j.day} {j.month} {j.weekday}
-                      </span>
-                      <span className="flex-1 truncate">{j.command}</span>
-                      {j.managed ? (
-                        <div className="flex items-center gap-2 shrink-0">
+                    <div key={j.id || i} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3">
+                      <div className="flex-1 min-w-[12rem]">
+                        <p className="truncate text-sm font-mono" title={j.command}>
+                          {j.command}
+                        </p>
+                        <p className={`flex flex-wrap items-center gap-x-3 text-[0.6875rem] mt-0.5 ${muted}`}>
+                          <span className="font-mono">
+                            {j.minute} {j.hour} {j.day} {j.month} {j.weekday}
+                          </span>
+                          {j.is_active === false ? (
+                            <span>{t.paused}</span>
+                          ) : (
+                            j.next_run && (
+                              <span title={serverTimeTitle(j.next_run)}>
+                                {t.nextRun}: {formatTime(j.next_run)}
+                              </span>
+                            )
+                          )}
+                          {j.last_run && (
+                            <button type="button" onClick={() => openHistory(j)} className="hover:underline">
+                              {t.lastRun}:{' '}
+                              <span className={`font-semibold ${RUN_TONE[j.last_run.status]}`}>
+                                {t.status[j.last_run.status]}
+                              </span>{' '}
+                              · {formatTime(j.last_run.started_at)}
+                            </button>
+                          )}
+                        </p>
+                      </div>
+                      {j.managed && j.id ? (
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => runNow(j.id!)}
+                            disabled={j.last_run?.status === 'running' && j.last_run.trigger === 'manual'}
+                            className={`${iconBtn} text-emerald-600 dark:text-emerald-400`}
+                            title={t.runNow}
+                            aria-label={t.runNow}
+                          >
+                            {j.last_run?.status === 'running' ? (
+                              <Icons.Loader2 className="w-4 h-4 animate-spin" />
+                            ) : (
+                              <Icons.Play className="w-4 h-4" />
+                            )}
+                          </button>
+                          <button type="button" onClick={() => startEdit(j)} className={`${iconBtn} ${muted}`} title={t.edit} aria-label={t.edit}>
+                            <Icons.Pencil className="w-4 h-4" />
+                          </button>
+                          <button type="button" onClick={() => openHistory(j)} className={`${iconBtn} ${muted}`} title={t.history} aria-label={t.history}>
+                            <Icons.History className="w-4 h-4" />
+                          </button>
                           <button
                             type="button"
                             onClick={() => setActive(j.id, !(j.is_active ?? true))}
-                            className={`px-2 py-1 rounded-lg text-[0.625rem] font-bold ${
+                            className={`mx-1 px-2 py-1 rounded-lg text-[0.625rem] font-bold ${
                               (j.is_active ?? true)
                                 ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300'
                                 : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
@@ -662,8 +860,10 @@ export default function CronManager() {
                           </button>
                           <button
                             type="button"
-                            onClick={() => j.id && setRemoveId(j.id)}
-                            className="text-slate-400 hover:text-red-500"
+                            onClick={() => setRemoveId(j.id!)}
+                            className={`${iconBtn} text-slate-400 hover:text-red-500`}
+                            title={t.remove}
+                            aria-label={t.remove}
                           >
                             <Icons.Trash2 className="w-4 h-4" />
                           </button>
@@ -674,11 +874,56 @@ export default function CronManager() {
                     </div>
                   ))
                 )}
+                {timezoneNote(serverSample) && (
+                  <p className={`px-4 py-2 text-[0.6875rem] ${muted}`}>{timezoneNote(serverSample)}</p>
+                )}
               </section>
             )}
           </main>
         </ModuleSidebarLayout>
       </div>
+
+      <WindowModal open={historyJob !== null} onClose={() => setHistoryJob(null)} title={t.history} maxWidth="2xl">
+        <div className="p-4 space-y-3">
+          <p className="truncate text-xs font-mono" title={historyJob?.command}>
+            {historyJob?.command}
+          </p>
+          <div className="max-h-80 overflow-y-auto space-y-2">
+            {runs === null ? (
+              <Icons.Loader2 className={`w-4 h-4 mx-auto animate-spin ${muted}`} />
+            ) : runs.length === 0 ? (
+              <p className={`py-4 text-xs text-center ${muted}`}>{t.historyEmpty}</p>
+            ) : (
+              runs.map((run, index) => (
+                <details key={run.id} open={index === 0} className={`rounded-xl border px-3 py-2 ${isDark ? 'border-slate-800' : 'border-slate-200'}`}>
+                  <summary className="cursor-pointer text-xs">
+                    <span className={`font-bold ${RUN_TONE[run.status]}`}>{t.status[run.status]}</span>
+                    <span className="ml-2">{formatTime(run.started_at)}</span>
+                    <span className={`ml-2 ${muted}`}>
+                      {t.trigger[run.trigger]}
+                      {run.exit_code !== null && ` · ${t.exitCode} ${run.exit_code}`}
+                      {run.duration_ms !== null && ` · ${formatDuration(run.duration_ms)}`}
+                    </span>
+                  </summary>
+                  {run.status !== 'running' && (
+                    <>
+                      {run.truncated && <p className={`mt-2 text-[0.6875rem] ${muted}`}>{t.truncated}</p>}
+                      {run.output ? (
+                        <pre className={`mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-lg p-2 text-[0.6875rem] font-mono ${isDark ? 'bg-slate-950/60' : 'bg-slate-50'}`}>
+                          {run.output}
+                        </pre>
+                      ) : (
+                        <p className={`mt-2 text-[0.6875rem] ${muted}`}>{t.noOutput}</p>
+                      )}
+                    </>
+                  )}
+                </details>
+              ))
+            )}
+          </div>
+          <p className={`text-[0.6875rem] ${muted}`}>{t.historyNote}</p>
+        </div>
+      </WindowModal>
 
       <WindowModal open={removeId !== null} onClose={() => setRemoveId(null)} title={t.remove} maxWidth="sm">
         <p className={`text-sm mb-4 ${muted}`}>{t.removeConfirm}</p>
