@@ -8,6 +8,7 @@ import json
 import shutil
 import asyncio
 import fnmatch
+import logging
 import re
 import stat
 import time
@@ -16,6 +17,7 @@ from typing import List, Dict, Any, Optional
 from fastapi import APIRouter, HTTPException, Query, Depends
 from pydantic import BaseModel
 from modules.auth.router import get_current_user
+from modules.file_manager import recycle
 from core.auth import require_module
 try:
     from core.user_home import chown_new, owner_for
@@ -29,6 +31,8 @@ try:
     from core import safe_fs
 except ImportError:  # core older than 1.1.15: restricted users are refused (fail closed)
     safe_fs = None  # type: ignore[assignment]
+
+logger = logging.getLogger(__name__)
 
 # Every endpoint also requires the file_manager module grant (superadmin always passes).
 router = APIRouter(dependencies=[Depends(require_module("file_manager"))])
@@ -90,14 +94,16 @@ def check_safe_path(requested_path: str, user: Dict[str, Any]) -> str:
         except (OSError, RuntimeError, ValueError):
             continue
         try:
-            if abs_requested == abs_p or abs_requested.is_relative_to(abs_p):
-                return str(abs_requested)
+            allowed = abs_requested == abs_p or abs_requested.is_relative_to(abs_p)
         except AttributeError:
             # Python < 3.9 fallback (not expected on panel hosts)
             prefix = str(abs_p)
             req_s = str(abs_requested)
-            if req_s == prefix or req_s.startswith(prefix + os.sep):
-                return req_s
+            allowed = req_s == prefix or req_s.startswith(prefix + os.sep)
+        if allowed:
+            if recycle.is_inside_bin(str(abs_requested)):
+                raise HTTPException(status_code=403, detail="Access denied: this is the recycle bin storage.")
+            return str(abs_requested)
 
     raise HTTPException(
         status_code=403,
@@ -194,10 +200,18 @@ def _restricted(user: Dict[str, Any]) -> bool:
     return True
 
 
+def _refuse_bin_holder(path: str, user: Dict[str, Any]) -> None:
+    """Sandboxed users may not move or copy a folder that holds the recycle bin."""
+    if user.get("role") != "superadmin" and recycle.contains_bin(path):
+        raise HTTPException(status_code=403, detail="Access denied: this folder holds the recycle bin storage.")
+
+
 def _fs_error(exc: Exception) -> HTTPException:
     """Map filesystem errors to HTTP errors."""
     if isinstance(exc, HTTPException):
         return exc
+    if isinstance(exc, recycle.RecycleError):
+        return HTTPException(status_code=exc.status, detail=exc.detail)
     if safe_fs is not None and isinstance(exc, safe_fs.SymlinkRefused):
         return HTTPException(status_code=403, detail="Access denied: the path contains a symbolic link or a hard-linked file.")
     if isinstance(exc, FileNotFoundError):
@@ -530,6 +544,7 @@ async def rename_item(req: RenameRequest, user: Dict[str, Any] = Depends(get_cur
 
         if os.path.lexists(new_path):
             raise HTTPException(status_code=400, detail="New path already exists.")
+        _refuse_bin_holder(old_path, user)
 
         if _restricted(user):
             safe_fs.rename(old_path, new_path)
@@ -597,6 +612,7 @@ async def move_item(req: MoveRequest, user: Dict[str, Any] = Depends(get_current
 
         if os.path.lexists(target_path):
             raise HTTPException(status_code=400, detail="Target path already exists.")
+        _refuse_bin_holder(source_path, user)
 
         _move_path(source_path, target_path, user)
 
@@ -663,6 +679,7 @@ async def copy_items(req: CopyRequest, user: Dict[str, Any] = Depends(get_curren
                 raise HTTPException(status_code=404, detail=f"Source path not found: {p}")
             if os.path.isdir(source_path) and not os.path.islink(source_path) and _is_same_or_inside(target_dir, source_path):
                 raise HTTPException(status_code=400, detail="Cannot copy a folder into itself.")
+            _refuse_bin_holder(source_path, user)
 
             base_name = safe_child_name(os.path.basename(source_path))
             dest = safe_join(target_dir, base_name, user)
@@ -719,6 +736,7 @@ async def move_multiple_items(req: MoveMultipleRequest, user: Dict[str, Any] = D
                 continue
             if os.path.isdir(source_path) and not os.path.islink(source_path) and _is_same_or_inside(target_dir, source_path):
                 raise HTTPException(status_code=400, detail="Cannot move a folder into itself.")
+            _refuse_bin_holder(source_path, user)
 
             base_name = safe_child_name(os.path.basename(source_path))
             # Validate the final destination (rejects a symlink pointing outside
@@ -778,6 +796,7 @@ async def zip_items(req: ZipRequest, user: Dict[str, Any] = Depends(get_current_
         for p in req.paths:
             abs_p = check_safe_path(p, user)
             if os.path.lexists(abs_p):
+                _refuse_bin_holder(abs_p, user)
                 sources.append(abs_p)
 
         if restricted:
@@ -1249,6 +1268,7 @@ def _listdir_fd(dfd: int) -> List[str]:
 
 def _search_restricted(root: str, state: _SearchState, max_depth: int) -> None:
     """Sandboxed walk through pinned directory fds (no symlink is ever followed)."""
+    bin_path = recycle.bin_dir()
     with safe_fs.dir_fd(root) as root_fd:
         for dirpath, dirnames, filenames, dfd in os.fwalk(
             ".", topdown=True, dir_fd=root_fd, follow_symlinks=False, onerror=lambda _e: None
@@ -1270,7 +1290,7 @@ def _search_restricted(root: str, state: _SearchState, max_depth: int) -> None:
                     lst = os.stat(d, dir_fd=dfd, follow_symlinks=False)
                 except OSError:
                     continue
-                if stat.S_ISDIR(lst.st_mode):
+                if stat.S_ISDIR(lst.st_mode) and os.path.join(parent, d) != bin_path:
                     descend.append(d)
             dirnames[:] = sorted(descend, key=str.lower)
 
@@ -1357,3 +1377,220 @@ async def search_files(
         }
     except Exception as e:
         raise _fs_error(e)
+
+
+# ---- recycle bin --------------------------------------------------------------
+#
+# Separate endpoints on purpose: ``/delete`` and ``/delete-multiple`` keep
+# deleting permanently for existing callers, and an older server answers 404
+# instead of silently deleting when the UI asks for the recycle bin.
+
+MAX_BATCH = 1000
+
+
+class TrashIdsRequest(BaseModel):
+    ids: List[str]
+
+
+def _entry_path(path: str, user: Dict[str, Any]) -> str:
+    """Absolute path of the entry itself.
+
+    The parent folder is resolved and validated; the last component is never
+    followed, so a symlink is trashed or deleted as a link.
+    """
+    if not path or "\x00" in path:
+        raise HTTPException(status_code=400, detail="Invalid path.")
+    parent, name = os.path.split(os.path.abspath(path))
+    if not name:
+        raise HTTPException(status_code=400, detail="The filesystem root cannot be deleted.")
+    if _restricted(user):
+        return os.path.join(check_safe_path(parent, user), name)
+    return os.path.join(os.path.realpath(parent), name)
+
+
+def _batch(keys: List[str], action) -> tuple:
+    """Run ``action`` per key; raise only when nothing at all succeeded."""
+    if len(keys) > MAX_BATCH:
+        raise HTTPException(status_code=400, detail=f"Too many items (max {MAX_BATCH}).")
+    done: List[Any] = []
+    failed: List[Dict[str, Any]] = []
+    for key in keys:
+        try:
+            done.append(action(key))
+        except Exception as exc:
+            err = _fs_error(exc)
+            failed.append({"key": key, "status": err.status_code, "detail": err.detail})
+    if failed and not done:
+        raise HTTPException(status_code=failed[0]["status"], detail=failed[0]["detail"])
+    return done, failed
+
+
+def _selected_entries(paths: List[str], user: Dict[str, Any]) -> List[str]:
+    """Drop duplicates and items already covered by a selected parent folder."""
+    entries: Dict[str, str] = {}
+    rejected: List[str] = []
+    for p in paths:
+        try:
+            entries.setdefault(_entry_path(p, user), p)
+        except HTTPException:
+            rejected.append(p)  # reported per item by the action
+    folders = [e for e in entries if os.path.isdir(e) and not os.path.islink(e)]
+    return rejected + [
+        original
+        for entry, original in entries.items()
+        if not any(entry.startswith(f.rstrip(os.sep) + os.sep) for f in folders)
+    ]
+
+
+def _purge_quietly() -> None:
+    """Lazy retention: expired items are dropped whenever the bin is used."""
+    try:
+        recycle.purge_expired()
+    except Exception as exc:
+        logger.warning("recycle bin purge failed: %s", exc)
+
+
+def _visible_in_bin(user: Dict[str, Any]):
+    """Sandboxed users see an item only if it was inside their permitted folders."""
+    if not _restricted(user):
+        return lambda _meta: True
+
+    def visible(meta: Dict[str, Any]) -> bool:
+        parent = os.path.dirname(meta["original_path"])
+        try:
+            return check_safe_path(parent, user) == parent
+        except HTTPException:
+            return False
+
+    return visible
+
+
+def _display(text: str) -> str:
+    """File names that are not valid UTF-8 cannot be sent as JSON as-is."""
+    return text.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+
+
+def _trash_paths(paths: List[str], user: Dict[str, Any]) -> Dict[str, Any]:
+    recycle.require_supported()
+    _purge_quietly()
+
+    def one(path: str) -> Dict[str, Any]:
+        entry = _entry_path(path, user)
+        return recycle.trash(entry, os.path.abspath(path), user)
+
+    done, failed = _batch(_selected_entries(paths, user), one)
+    for item in done:
+        item["path"] = _display(item["path"])
+    return {"status": "success", "trashed": done, "failed": failed}
+
+
+def _delete_paths_permanently(paths: List[str], user: Dict[str, Any]) -> Dict[str, Any]:
+    def one(path: str) -> str:
+        recycle.delete_permanently(_entry_path(path, user))
+        return path
+
+    done, failed = _batch(_selected_entries(paths, user), one)
+    return {"status": "success", "deleted": done, "failed": failed}
+
+
+def _list_bin(user: Dict[str, Any]) -> Dict[str, Any]:
+    visible = _visible_in_bin(user)
+    _purge_quietly()
+    items = [
+        {
+            "id": m["id"],
+            "name": _display(m.get("name") or os.path.basename(m["original_path"])),
+            "original_path": _display(m["original_path"]),
+            "deleted_at": m["deleted_at"],
+            "expires_at": m["deleted_at"] + recycle.RETENTION_SECONDS,
+            "is_dir": bool(m.get("is_dir")),
+            "is_symlink": bool(m.get("is_symlink")),
+            "size": m.get("size"),
+        }
+        for m in recycle.list_items(visible)
+    ]
+    return {"status": "success", "items": items, "retention_days": recycle.RETENTION_SECONDS // 86400}
+
+
+def _restore_items(ids: List[str], user: Dict[str, Any]) -> Dict[str, Any]:
+    visible = _visible_in_bin(user)
+    restricted = _restricted(user)
+    _purge_quietly()
+
+    def one(item_id: str) -> Dict[str, Any]:
+        result = recycle.restore(item_id, visible, unprivileged=restricted)
+        requested = result.pop("requested_dir")
+        # The folder as the deleting client named it (it may differ through a symlink).
+        if requested and not restricted:
+            result["changed_dirs"].append(requested)
+        result["changed_dirs"] = [_display(d) for d in result["changed_dirs"]]
+        result["path"] = _display(result["path"])
+        return result
+
+    done, failed = _batch(ids, one)
+    return {"status": "success", "restored": done, "failed": failed}
+
+
+def _delete_bin_items(ids: Optional[List[str]], user: Dict[str, Any]) -> Dict[str, Any]:
+    """Permanently delete bin items; ``ids=None`` empties everything visible."""
+    visible = _visible_in_bin(user)
+    _purge_quietly()
+    if ids is None:
+        ids = [m["id"] for m in recycle.list_items(visible)]
+
+    def one(item_id: str) -> str:
+        recycle.delete_item(item_id, visible)
+        return item_id
+
+    done: List[str] = []
+    failed: List[Dict[str, Any]] = []
+    for start in range(0, len(ids), MAX_BATCH):
+        ok, bad = _batch(ids[start:start + MAX_BATCH], one)
+        done += ok
+        failed += bad
+    return {"status": "success", "deleted": done, "failed": failed}
+
+
+async def _run_bin(func, *args) -> Dict[str, Any]:
+    try:
+        return await asyncio.to_thread(func, *args)
+    except Exception as e:
+        raise _fs_error(e)
+
+
+@router.post("/trash")
+async def trash_items(req: DeleteMultipleRequest, user: Dict[str, Any] = Depends(get_current_user)) -> Dict[str, Any]:
+    """Move files or folders to the recycle bin."""
+    return await _run_bin(_trash_paths, req.paths, user)
+
+
+@router.post("/delete-permanent")
+async def delete_permanent_items(
+    req: DeleteMultipleRequest, user: Dict[str, Any] = Depends(get_current_user)
+) -> Dict[str, Any]:
+    """Delete immediately, never following a symlink (used by the UI)."""
+    return await _run_bin(_delete_paths_permanently, req.paths, user)
+
+
+@router.get("/trash")
+async def list_trash(user: Dict[str, Any] = Depends(get_current_user)) -> Dict[str, Any]:
+    """Recycle bin contents visible to the current user, newest first."""
+    return await _run_bin(_list_bin, user)
+
+
+@router.post("/trash/restore")
+async def restore_trash(req: TrashIdsRequest, user: Dict[str, Any] = Depends(get_current_user)) -> Dict[str, Any]:
+    """Restore items to their original folder; never overwrites."""
+    return await _run_bin(_restore_items, req.ids, user)
+
+
+@router.post("/trash/delete")
+async def delete_trash(req: TrashIdsRequest, user: Dict[str, Any] = Depends(get_current_user)) -> Dict[str, Any]:
+    """Permanently delete selected recycle bin items."""
+    return await _run_bin(_delete_bin_items, req.ids, user)
+
+
+@router.post("/trash/empty")
+async def empty_trash(user: Dict[str, Any] = Depends(get_current_user)) -> Dict[str, Any]:
+    """Permanently delete every recycle bin item visible to the current user."""
+    return await _run_bin(_delete_bin_items, None, user)

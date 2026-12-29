@@ -98,7 +98,7 @@ interface PendingConflict extends ConflictRequest {
   resolve: (policy: ConflictPolicy | null) => void;
 }
 
-async function postJson(url: string, body: unknown): Promise<Record<string, unknown>> {
+export async function postJson(url: string, body: unknown): Promise<Record<string, unknown>> {
   const res = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
@@ -193,6 +193,9 @@ export function useFileManager() {
   const [bookmarkBackendMissing, setBookmarkBackendMissing] = useState(false);
 
   const [conflict, setConflict] = useState<PendingConflict | null>(null);
+  const [deleteRequest, setDeleteRequest] = useState<string[] | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [trashOpen, setTrashOpen] = useState(false);
   const [uploads, setUploads] = useState<UploadTask[]>([]);
   const [previewPath, setPreviewPath] = useState<string | null>(null);
 
@@ -331,6 +334,17 @@ export function useFileManager() {
     return fetchPath(currentPathRef.current, false);
   }, [fetchPath, invalidateTabsFor]);
 
+  /** Other tabs showing a removed item's folder, or a folder inside it, must refetch. */
+  const invalidateRemoved = useCallback(
+    (paths: string[]) => {
+      invalidateTabsFor(paths.map((p) => parentDir(p)));
+      for (const [id, c] of tabCacheRef.current) {
+        if (id !== activeTabIdRef.current && paths.some((p) => isSameOrInside(c.path, p))) c.loaded = false;
+      }
+    },
+    [invalidateTabsFor],
+  );
+
   const navigateToTyped = useCallback(
     async (input: string): Promise<boolean> => {
       const target = resolveTypedPath(input, currentPath);
@@ -462,7 +476,13 @@ export function useFileManager() {
 
   // ---- navigation ----------------------------------------------------------
 
-  const navigateTo = useCallback((path: string) => void fetchPath(path, true), [fetchPath]);
+  const navigateTo = useCallback(
+    (path: string) => {
+      setTrashOpen(false);
+      void fetchPath(path, true);
+    },
+    [fetchPath],
+  );
 
   const goBack = () => {
     if (historyIndexRef.current <= 0) return;
@@ -955,19 +975,59 @@ export function useFileManager() {
     }
   };
 
-  const handleDelete = async (item?: FileItem) => {
+  /** Ask first; the dialog calls `confirmDelete`. */
+  const handleDelete = (item?: FileItem) => {
     const pathsToDelete = item && !selectedPaths.includes(item.path) ? [item.path] : selectedPaths;
     if (pathsToDelete.length === 0) return;
-    const label = pathsToDelete.length === 1 ? `"${baseName(pathsToDelete[0])}"` : tr.itemsCount(pathsToDelete.length);
-    if (!confirm(tr.confirmDelete(label))) return;
+    setDeleteRequest([...pathsToDelete]);
+  };
+
+  const confirmDelete = async (permanent: boolean) => {
+    if (!deleteRequest || deleting) return;
+    const paths = deleteRequest;
+    setDeleting(true);
     try {
-      await postJson('/api/file_manager/delete-multiple', { paths: pathsToDelete });
+      // Endpoints of their own: an older server answers 404 rather than deleting for good.
+      const data = await postJson(`/api/file_manager/${permanent ? 'delete-permanent' : 'trash'}`, { paths });
+      const done = ((permanent ? data.deleted : data.trashed) as { partial?: boolean }[] | undefined) ?? [];
+      const failed = (data.failed as { key: string; detail: string }[] | undefined) ?? [];
+      if (done.length) {
+        toast(permanent ? tr.deletedForeverCount(done.length) : tr.movedToBin(done.length), {
+          level: 'success',
+          module: 'file_manager',
+        });
+      }
+      if (failed.length) {
+        toast(tr.failedCount(failed.length), { level: 'error', body: `${failed[0].key} — ${failed[0].detail}`, module: 'file_manager' });
+      }
+      if (!permanent && done.some((d) => d.partial)) {
+        toast(tr.partialMove, { level: 'error', module: 'file_manager' });
+      }
       setSelectedPaths([]);
-      void reload();
     } catch (err) {
       notifyError(err);
+    } finally {
+      setDeleting(false);
+      setDeleteRequest(null);
+      invalidateRemoved(paths);
+      void reload();
     }
   };
+
+  const cancelDelete = () => {
+    if (!deleting) setDeleteRequest(null);
+  };
+
+  const openTrash = () => setTrashOpen(true);
+  const closeTrash = () => setTrashOpen(false);
+
+  const afterRestore = useCallback(
+    (changedDirs: string[]) => {
+      invalidateTabsFor(changedDirs);
+      void reload();
+    },
+    [invalidateTabsFor, reload],
+  );
 
   const openZip = () => {
     if (!selectedPaths.length) return;
@@ -1081,6 +1141,7 @@ export function useFileManager() {
       navigateTo(b.path);
       return;
     }
+    setTrashOpen(false);
     await fetchPath(parentDir(b.path), true);
     const name = (b.label && b.label.trim()) || baseName(b.path);
     handleOpenItem({ path: b.path, name: baseName(b.path) || name, is_dir: false, size: 0, modified: 0 });
@@ -1133,6 +1194,7 @@ export function useFileManager() {
 
   const activateTab = useCallback(
     (tab: FmTab) => {
+      setTrashOpen(false);
       abortListRequest();
       fetchGenRef.current += 1;
       activeTabIdRef.current = tab.id;
@@ -1181,6 +1243,7 @@ export function useFileManager() {
 
   const switchTab = useCallback(
     (id: string) => {
+      setTrashOpen(false);
       if (id === activeTabIdRef.current) return;
       const snap = snapshotActive();
       const next = tabsRef.current.map((t) => (snap && t.id === snap.id ? snap : t)).find((t) => t.id === id);
@@ -1300,7 +1363,7 @@ export function useFileManager() {
   void historyTick;
 
   const anyModalOpen =
-    !!editingFile || !!createType || !!renamingItem || zipModalOpen || extractModalOpen || chmodModalOpen || !!conflict || !!previewPath;
+    !!editingFile || !!createType || !!renamingItem || zipModalOpen || extractModalOpen || chmodModalOpen || !!conflict || !!previewPath || !!deleteRequest;
 
   return {
     isDark,
@@ -1404,6 +1467,14 @@ export function useFileManager() {
     startRename,
     handleRename,
     handleDelete,
+    deleteRequest,
+    deleting,
+    confirmDelete,
+    cancelDelete,
+    trashOpen,
+    openTrash,
+    closeTrash,
+    afterRestore,
     handleCut,
     handleCopy,
     handlePaste,
