@@ -8,6 +8,7 @@ import { api } from '../../core/platform';
 import ModuleViewport from '../../core/shell/ModuleViewport';
 import ModuleSidebarLayout from '../../core/shell/ModuleSidebarLayout';
 import WindowModal from '../../core/shell/WindowModal';
+import CreateDatabaseDialog from './CreateDatabaseDialog';
 
 type EngineId = 'mysql' | 'postgres';
 type Tab = 'databases' | 'users';
@@ -65,7 +66,8 @@ const COPY = {
     cancel: 'Cancel',
     delete: 'Delete',
     loadFailed: 'Failed to load database manager',
-    createDbFailed: 'Failed to create database',
+    newDatabase: 'Create database',
+    dbCreated: (n: string, u?: string) => (u ? `Database '${n}' and user '${u}' created` : `Database '${n}' created`),
     deleteDbFailed: 'Failed to delete database',
     downloadFailed: 'Failed to download dump',
     genPwdFailed: 'Failed to generate password',
@@ -104,7 +106,8 @@ const COPY = {
     cancel: 'Hủy',
     delete: 'Xóa',
     loadFailed: 'Không tải được database manager',
-    createDbFailed: 'Tạo database thất bại',
+    newDatabase: 'Tạo database',
+    dbCreated: (n: string, u?: string) => (u ? `Đã tạo database '${n}' và user '${u}'` : `Đã tạo database '${n}'`),
     deleteDbFailed: 'Xóa database thất bại',
     downloadFailed: 'Tải dump thất bại',
     genPwdFailed: 'Tạo mật khẩu thất bại',
@@ -124,7 +127,7 @@ export default function DatabaseManager() {
   const [overview, setOverview] = useState<Record<EngineId, EngineOverview> | null>(null);
   const [databases, setDatabases] = useState<DbItem[]>([]);
   const [users, setUsers] = useState<UserItem[]>([]);
-  const [dbName, setDbName] = useState('');
+  const [createOpen, setCreateOpen] = useState(false);
   const [userName, setUserName] = useState('');
   const [userPassword, setUserPassword] = useState('');
   const [userHost, setUserHost] = useState('localhost');
@@ -186,18 +189,6 @@ export default function DatabaseManager() {
     refresh(engine);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [engine]);
-
-  async function createDatabase() {
-    if (!dbName.trim()) return;
-    try {
-      await api(`/api/database_manager/engines/${engine}/databases`, { method: 'POST', body: { name: dbName.trim() } });
-      setMessage(`Database '${dbName}' created`);
-      setDbName('');
-      refresh(engine);
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : t.createDbFailed);
-    }
-  }
 
   async function deleteDatabase(name: string) {
     try {
@@ -419,19 +410,14 @@ export default function DatabaseManager() {
           <main className="flex-1 min-h-0 overflow-y-auto p-4">
             {tab === 'databases' && (
               <section className={`rounded-2xl border p-4 space-y-3 ${panel}`}>
-                <div className="flex gap-2">
-                  <input
-                    value={dbName}
-                    onChange={(e) => setDbName(e.target.value)}
-                    placeholder="new_database"
-                    className={`flex-1 rounded-xl border px-3 py-2 text-sm font-mono ${inputCls}`}
-                  />
+                <div className="flex justify-end">
                   <button
                     type="button"
-                    onClick={createDatabase}
-                    className="shrink-0 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white px-4 text-sm font-bold"
+                    onClick={() => setCreateOpen(true)}
+                    className="flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white px-4 py-2 text-sm font-bold"
                   >
-                    {t.create}
+                    <Icons.Plus className="w-4 h-4" />
+                    {t.newDatabase}
                   </button>
                 </div>
                 <ul className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -542,6 +528,20 @@ export default function DatabaseManager() {
           </main>
         </ModuleSidebarLayout>
       </div>
+
+      <CreateDatabaseDialog
+        open={createOpen}
+        engine={engine}
+        engineLabel={engine === 'mysql' ? t.mysql : t.postgres}
+        isDark={isDark}
+        language={language === 'vi' ? 'vi' : 'en'}
+        onClose={() => setCreateOpen(false)}
+        onCreated={(database, user) => {
+          setError(null);
+          setMessage(t.dbCreated(database, user));
+          refresh(engine);
+        }}
+      />
 
       <WindowModal open={confirm !== null} onClose={() => setConfirm(null)} title={t.delete} maxWidth="sm">
         <p className={`text-sm mb-4 ${muted}`}>{confirmMessage}</p>
