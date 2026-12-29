@@ -1,7 +1,7 @@
 """Cron Manager router."""
 from typing import Any, Dict
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 
 from core.api import ApiError, ok
@@ -68,6 +68,74 @@ def add_job(req: AddJobRequest, user: Dict[str, Any] = Depends(require_module("c
         meta={"command": req.command},
     )
     return ok(job)
+
+
+@router.put("/jobs/{job_id}")
+def update_job(
+    job_id: str,
+    req: AddJobRequest,
+    user: Dict[str, Any] = Depends(require_module("cron_manager")),
+) -> Dict[str, Any]:
+    try:
+        job = logic.update_job(job_id, req.dict(exclude={"command"}), req.command)
+    except ValueError as exc:
+        raise ApiError("VALIDATION_ERROR", str(exc), http_status=400)
+    except RuntimeError as exc:
+        raise ApiError("INTERNAL_ERROR", str(exc), http_status=500)
+    if not job:
+        raise ApiError("NOT_FOUND", "Job not found.", http_status=404)
+    record_audit(
+        "cron.edit",
+        module="cron_manager",
+        target=job_id,
+        actor=user.get("username"),
+        actor_id=user.get("id"),
+        meta={"command": req.command},
+    )
+    return ok(job)
+
+
+@router.post("/jobs/{job_id}/run")
+def run_job(job_id: str, user: Dict[str, Any] = Depends(require_module("cron_manager"))) -> Dict[str, Any]:
+    try:
+        run_id = logic.run_job_now(job_id)
+    except logic.AlreadyRunningError as exc:
+        raise ApiError("ALREADY_RUNNING", str(exc), http_status=409)
+    except ValueError as exc:
+        raise ApiError("VALIDATION_ERROR", str(exc), http_status=400)
+    except (OSError, RuntimeError) as exc:
+        raise ApiError("INTERNAL_ERROR", str(exc), http_status=500)
+    if run_id is None:
+        raise ApiError("NOT_FOUND", "Job not found.", http_status=404)
+    record_audit(
+        "cron.run",
+        module="cron_manager",
+        target=job_id,
+        actor=user.get("username"),
+        actor_id=user.get("id"),
+    )
+    return ok({"run_id": run_id})
+
+
+@router.get("/jobs/{job_id}/runs")
+def list_runs(job_id: str, _user: Dict[str, Any] = Depends(require_module("cron_manager"))) -> Dict[str, Any]:
+    runs = logic.list_runs(job_id)
+    if runs is None:
+        raise ApiError("NOT_FOUND", "Job not found.", http_status=404)
+    return ok(runs)
+
+
+@router.get("/next-run")
+def preview_next_run(
+    minute: str = Query("*"),
+    hour: str = Query("*"),
+    day: str = Query("*"),
+    month: str = Query("*"),
+    weekday: str = Query("*"),
+    _user: Dict[str, Any] = Depends(require_module("cron_manager")),
+) -> Dict[str, Any]:
+    schedule = {"minute": minute, "hour": hour, "day": day, "month": month, "weekday": weekday}
+    return ok({"next_run": logic.next_run_iso(schedule)})
 
 
 @router.delete("/jobs/{job_id}")
