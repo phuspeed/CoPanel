@@ -922,6 +922,7 @@ async def extract_item(req: ExtractRequest, user: Dict[str, Any] = Depends(get_c
                 )
         if not restricted:
             chown_new(([] if target_existed else [target_dir]) + created, user)
+            _inherit_site_owner(([] if target_existed else [target_dir]) + created)
 
         return {"status": "success", "message": "Archive extracted successfully."}
     except Exception as e:
@@ -1015,6 +1016,15 @@ async def download_file(path: str, user: Dict[str, Any] = Depends(get_current_us
         raise _fs_error(e)
 
 
+def _inherit_site_owner(paths: List[str]) -> None:
+    """Admin uploads into a website take that folder's owner (Web Manager rule)."""
+    try:
+        from modules.web_manager.ownership import inherit_site_owner
+    except ImportError:
+        return
+    inherit_site_owner(paths)
+
+
 @router.post("/upload")
 async def upload_file(
     path: str = Query(...),
@@ -1088,6 +1098,7 @@ async def upload_file(
         else:
             with open(file_path, "wb") as buffer:
                 shutil.copyfileobj(file.file, buffer)
+            _inherit_site_owner(created + [file_path])
 
         return {
             "status": "success",
