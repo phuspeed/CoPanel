@@ -321,11 +321,50 @@ def list_nginx_site_filenames(np: NginxPaths) -> List[str]:
     return names
 
 
+def _nginx_enabled_links_to_site(np: NginxPaths, filename: str) -> List[str]:
+    """Every symlink in sites-enabled that resolves to sites-available/<filename>.
+
+    Symlinks may carry a different name (for example `000-default` ->
+    `sites-available/default`), so matching by name alone misses them and
+    leaves dangling links behind when the site file is removed.
+    """
+    if np.style == "rhel" or not np.sites_enabled or not os.path.isdir(np.sites_enabled):
+        return []
+    target = os.path.realpath(os.path.join(np.sites_available, filename))
+    found: List[str] = []
+    try:
+        names = sorted(os.listdir(np.sites_enabled))
+    except OSError:
+        return []
+    for name in names:
+        link = os.path.join(np.sites_enabled, name)
+        if not os.path.islink(link):
+            continue
+        try:
+            if os.path.realpath(link) == target:
+                found.append(link)
+        except OSError:
+            continue
+    return found
+
+
+def _remove_enabled_entry(path: str) -> None:
+    if not os.path.lexists(path):
+        return
+    if os.path.islink(path):
+        os.unlink(path)
+    else:
+        os.remove(path)
+
+
 def nginx_site_is_enabled(np: NginxPaths, filename: str) -> bool:
     if np.style == "rhel":
         live = nginx_available_file(np, filename)
         return os.path.isfile(live)
-    return os.path.exists(nginx_enabled_file(np, filename))
+    if os.path.exists(nginx_enabled_file(np, filename)):
+        return True
+    # An alias link only counts while its target still exists.
+    return any(os.path.exists(link) for link in _nginx_enabled_links_to_site(np, filename))
 
 
 def enable_nginx_site(np: NginxPaths, filename: str) -> None:
@@ -337,11 +376,19 @@ def enable_nginx_site(np: NginxPaths, filename: str) -> None:
         return
     available = os.path.join(np.sites_available, filename)
     enabled = nginx_enabled_file(np, filename)
-    if not os.path.exists(enabled):
-        if IS_WINDOWS:
-            shutil.copy2(available, enabled)
-        else:
-            os.symlink(available, enabled)
+    if os.path.exists(enabled):
+        return
+    # Already enabled through a link with another name: do not load it twice.
+    if any(os.path.exists(link) for link in _nginx_enabled_links_to_site(np, filename)):
+        return
+    if os.path.lexists(enabled):
+        # Dangling same-named link would make os.symlink fail.
+        if os.path.islink(enabled):
+            os.unlink(enabled)
+    if IS_WINDOWS:
+        shutil.copy2(available, enabled)
+    else:
+        os.symlink(available, enabled)
 
 
 def disable_nginx_site(np: NginxPaths, filename: str) -> None:
@@ -350,22 +397,20 @@ def disable_nginx_site(np: NginxPaths, filename: str) -> None:
         if os.path.isfile(live):
             os.rename(live, live + ".disabled")
         return
-    enabled = nginx_enabled_file(np, filename)
-    if os.path.lexists(enabled):
-        if os.path.islink(enabled):
-            os.unlink(enabled)
-        else:
-            os.remove(enabled)
+    _remove_enabled_entry(nginx_enabled_file(np, filename))
+    for link in _nginx_enabled_links_to_site(np, filename):
+        if os.path.islink(link):
+            os.unlink(link)
 
 
 def remove_nginx_site(np: NginxPaths, filename: str) -> None:
     if np.style != "rhel":
-        enabled = nginx_enabled_file(np, filename)
-        if os.path.lexists(enabled):
-            if os.path.islink(enabled):
-                os.unlink(enabled)
-            else:
-                os.remove(enabled)
+        # Collect alias links before the target file disappears.
+        alias_links = _nginx_enabled_links_to_site(np, filename)
+        _remove_enabled_entry(nginx_enabled_file(np, filename))
+        for link in alias_links:
+            if os.path.islink(link):
+                os.unlink(link)
         available = os.path.join(np.sites_available, filename)
         if os.path.isfile(available):
             os.remove(available)

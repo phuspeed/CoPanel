@@ -2070,6 +2070,7 @@ setup_user_and_dirs() {
         else
             log_info "Stopping active CoPanel service for installation..."
             systemctl stop copanel || true
+            COPANEL_INSTALL_STOPPED_COPANEL=1
         fi
     fi
 
@@ -2122,6 +2123,89 @@ copanel_harden_install_permissions() {
     fi
 
     copanel_lock_down_secrets
+}
+
+# Directories nginx loads sites from. Overridable so tests can use a temp tree.
+copanel_nginx_sites_enabled_dir() {
+    printf '%s' "${COPANEL_NGINX_SITES_ENABLED_DIR:-/etc/nginx/sites-enabled}"
+}
+
+copanel_nginx_conf_d_dir() {
+    printf '%s' "${COPANEL_NGINX_CONF_D_DIR:-/etc/nginx/conf.d}"
+}
+
+# Remove ONLY dangling symlinks (symlinks whose target does not exist) from
+# sites-enabled and conf.d. A dangling link makes every `nginx -t` fail with
+# open() ... failed (2: No such file or directory), which stops Step 5.
+# Regular files and symlinks whose target exists are never touched.
+copanel_remove_dangling_nginx_links() {
+    local dir entry target had_nullglob=0
+    shopt -q nullglob && had_nullglob=1
+    shopt -s nullglob
+    for dir in "$(copanel_nginx_sites_enabled_dir)" "$(copanel_nginx_conf_d_dir)"; do
+        [[ -d "$dir" ]] || continue
+        for entry in "$dir"/* "$dir"/.[!.]*; do
+            [[ -L "$entry" ]] || continue
+            [[ -e "$entry" ]] && continue
+            target="$(readlink -- "$entry" 2>/dev/null || true)"
+            if rm -f -- "$entry" 2>/dev/null; then
+                log_warning "Removed dangling nginx symlink: ${entry} -> ${target:-?}"
+            else
+                log_warning "Could not remove dangling nginx symlink: ${entry} -> ${target:-?}"
+            fi
+        done
+    done
+    [[ "$had_nullglob" == "1" ]] || shopt -u nullglob
+    return 0
+}
+
+# Set when Step 2 stopped a copanel service that was running, and cleared once
+# Step 7 has started it again. If the install fails in between, the EXIT trap
+# starts copanel so the panel does not stay down (HTTP 502).
+COPANEL_INSTALL_STOPPED_COPANEL=0
+COPANEL_INSTALL_SERVICES_STARTED=0
+COPANEL_INSTALL_PREV_EXIT_TRAP=""
+
+copanel_install_exit_handler() {
+    local rc=$?
+    if [[ "$rc" -ne 0 && "${COPANEL_INSTALL_STOPPED_COPANEL:-0}" == "1" && "${COPANEL_INSTALL_SERVICES_STARTED:-0}" != "1" ]]; then
+        COPANEL_INSTALL_STOPPED_COPANEL=0
+        log_warning "Installation failed after stopping the CoPanel service. Starting copanel again so the panel stays reachable..."
+        if command -v systemctl >/dev/null 2>&1 && systemctl start copanel >/dev/null 2>&1; then
+            log_info "CoPanel service started again."
+        else
+            log_warning "Could not start copanel automatically. Run: sudo systemctl start copanel"
+        fi
+    fi
+    if [[ -n "${COPANEL_INSTALL_PREV_EXIT_TRAP:-}" ]]; then
+        # Run the previous handler with the script's exit status as $?.
+        # errexit is suspended so a non-zero status does not abort the trap.
+        local had_errexit=0
+        [[ $- == *e* ]] && had_errexit=1
+        set +e
+        ( exit "$rc" )
+        eval "$COPANEL_INSTALL_PREV_EXIT_TRAP"
+        [[ "$had_errexit" == "1" ]] && set -e
+    fi
+    return "$rc"
+}
+
+copanel_install_arm_exit_trap() {
+    local prev cmd tmp
+    # trap -p inside $(...) runs in a subshell, which has no traps; use a temp file.
+    prev=""
+    if tmp="$(mktemp 2>/dev/null)"; then
+        trap -p EXIT > "$tmp" 2>/dev/null || true
+        prev="$(cat "$tmp")"
+        rm -f "$tmp"
+    fi
+    if [[ -n "$prev" ]]; then
+        # Format: trap -- '<command>' EXIT
+        cmd="${prev#trap -- }"
+        cmd="${cmd% EXIT}"
+        eval "COPANEL_INSTALL_PREV_EXIT_TRAP=${cmd}" 2>/dev/null || COPANEL_INSTALL_PREV_EXIT_TRAP=""
+    fi
+    trap 'copanel_install_exit_handler' EXIT
 }
 
 # Resolve the nginx worker user (Debian/Ubuntu: www-data, RHEL/Fedora: nginx).
@@ -2212,6 +2296,7 @@ copanel_nginx_master_not_root() {
 # Returns 0 when nginx workers use copanel-nginx as their group.
 copanel_setup_nginx_only_group() {
     local conf directive lineno worker wgroup primary tmp name
+    copanel_remove_dangling_nginx_links
     conf="$(copanel_nginx_main_conf_path || true)"
     [[ -n "$conf" ]] || return 1
     directive="$(copanel_nginx_user_directive "$conf" || true)"
@@ -3496,6 +3581,7 @@ copanel_apply_phpmyadmin_nginx_paths() {
 
 setup_nginx() {
     log_info "Configuring Nginx reverse proxy (HTTP on port ${NGINX_PORT})..."
+    copanel_remove_dangling_nginx_links
 
     copanel_entrance_cli ensure
     copanel_lock_down_secrets
@@ -3710,6 +3796,8 @@ EOF
     copanel_entrance_cli apply-nginx "$NGINX_CONF"
     
     # Enable site (Debian layout only; conf.d is included by nginx.conf)
+    # A dangling sites-enabled/copanel link was removed above; recreate it.
+    # Also replace a regular file only when absent, as before.
     if [[ -n "$NGINX_ENABLED" && ! -L "$NGINX_ENABLED" ]]; then
         ln -s "$NGINX_CONF" "$NGINX_ENABLED"
     fi
@@ -3862,6 +3950,8 @@ EOF
 
 start_services() {
     log_info "Starting services..."
+    # From here on Step 7 owns the service state; the failure trap stays out.
+    COPANEL_INSTALL_SERVICES_STARTED=1
     
     systemctl restart copanel.service
     
@@ -3966,6 +4056,7 @@ EOF
 ###############################################################################
 
 main() {
+    copanel_install_arm_exit_trap
     copanel_parse_install_args "$@"
 
     # When the panel streams this script (COPANEL_NONINTERACTIVE=1), skip `clear`

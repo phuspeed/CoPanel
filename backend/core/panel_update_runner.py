@@ -38,6 +38,7 @@ import tempfile
 import time
 import urllib.request
 from pathlib import Path
+from typing import Optional
 
 STATE_FILE = "state.json"
 LOG_FILE = "update.log"
@@ -229,6 +230,55 @@ def stage_install_script(home: Path, state_dir: Path, log) -> tuple:
     return staged, tag, commit
 
 
+
+def _copanel_is_active() -> Optional[bool]:
+    systemctl = shutil.which("systemctl")
+    if not systemctl:
+        return None
+    try:
+        res = subprocess.run(
+            [systemctl, "is-active", "--quiet", "copanel"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=30,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return res.returncode == 0
+
+
+def ensure_panel_running_after_failure(was_active: Optional[bool], rc: int, log) -> bool:
+    """Fallback: if a failed (or killed) install left a previously running panel down, start it.
+
+    install.sh restarts copanel itself on failure, but it cannot do that when it
+    is killed (SIGKILL, OOM) or when an older staged installer is used.
+    Returns True when a start was attempted.
+    """
+    if rc == 0 or was_active is not True:
+        return False
+    if _copanel_is_active() is not False:
+        return False
+    systemctl = shutil.which("systemctl")
+    if not systemctl:
+        return False
+    log.write(b"\n[copanel-update] Update failed and the CoPanel service is stopped; starting it again.\n")
+    try:
+        res = subprocess.run(
+            [systemctl, "start", "copanel"],
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            timeout=120,
+            check=False,
+        )
+        if res.returncode != 0:
+            log.write(b"[copanel-update] Could not start copanel. Run: sudo systemctl start copanel\n")
+    except (OSError, subprocess.SubprocessError) as exc:
+        log.write(f"[copanel-update] Could not start copanel ({exc}). Run: sudo systemctl start copanel\n".encode())
+    return True
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--state-dir", required=True)
@@ -247,6 +297,7 @@ def _run_locked(state_dir: Path, home: Path) -> int:
     write_state(state_dir, status="running", pid=os.getpid(), runner_started_at=time.time())
 
     rc = -1
+    was_active = None
     # A new run starts a fresh log (only once the lock is held).
     with open(state_dir / LOG_FILE, "wb", buffering=0) as log:
         try:
@@ -259,6 +310,7 @@ def _run_locked(state_dir: Path, home: Path) -> int:
             env["COPANEL_HOME"] = str(home)
             env["COPANEL_GIT_REF"] = tag
             env["COPANEL_EXPECT_COMMIT"] = commit
+            was_active = _copanel_is_active()
             rc = subprocess.run(
                 ["/bin/bash", str(script)],
                 stdin=subprocess.DEVNULL,
@@ -277,6 +329,10 @@ def _run_locked(state_dir: Path, home: Path) -> int:
         except Exception as exc:  # report, never leave the state at "running"
             log.write(f"\n[copanel-update] updater error: {exc}\n".encode())
             rc = -1
+        try:
+            ensure_panel_running_after_failure(was_active, rc, log)
+        except Exception as exc:  # never mask the install result
+            log.write(f"\n[copanel-update] panel restart check failed: {exc}\n".encode())
         log.write(f"\n{EXIT_MARKER}:{rc}\n".encode())
     write_state(
         state_dir,
