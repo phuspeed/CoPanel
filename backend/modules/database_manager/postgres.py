@@ -225,6 +225,26 @@ class PostgresManager:
             users = _load_mock(MOCK_PG_USERS, [])
             _save_mock(MOCK_PG_USERS, [u for u in users if u["user"] != username])
             return {"status": "success", "message": f"User '{username}' deleted (mock)."}
+        res = _psql(f"SELECT 1 FROM pg_roles WHERE rolname = '{_escape_pg_literal(username)}';")
+        if res.returncode != 0:
+            return {"status": "error", "message": res.stderr.strip()}
+        if (res.stdout or "").strip() == "1":
+            # Since PostgreSQL 15 a new user gets privileges on schema public (and may
+            # own tables there), so DROP ROLE alone fails with "some objects depend on it".
+            # Hand owned objects to the admin role and drop the remaining grants in
+            # every database, then drop the role.
+            res = _psql("SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate;")
+            if res.returncode != 0:
+                return {"status": "error", "message": res.stderr.strip()}
+            for db in [line.strip() for line in (res.stdout or "").splitlines() if line.strip()]:
+                quoted_db = db.replace('"', '""')
+                res = _psql(
+                    '\\connect "' + quoted_db + '"\n'
+                    f'REASSIGN OWNED BY "{username}" TO CURRENT_USER;\n'
+                    f'DROP OWNED BY "{username}";'
+                )
+                if res.returncode != 0:
+                    return {"status": "error", "message": res.stderr.strip()}
         res = _psql(f"DROP USER IF EXISTS \"{username}\";")
         if res.returncode != 0:
             return {"status": "error", "message": res.stderr.strip()}

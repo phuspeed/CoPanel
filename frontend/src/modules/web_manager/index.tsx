@@ -859,7 +859,9 @@ export default function WebManagerDashboard() {
       });
       const d = await response.json();
       if (!response.ok) {
-        throw new Error(d.detail || 'Failed to create user');
+        // The API error envelope carries the reason in error.message (e.g. "User 'x' already exists.").
+        const reason = d.detail || (d.error && typeof d.error.message === 'string' ? d.error.message : '');
+        throw new Error(reason || 'Failed to create user');
       }
       setNewDbUser('');
       setNewDbPass('');
