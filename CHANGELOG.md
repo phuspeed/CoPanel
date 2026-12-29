@@ -6,6 +6,14 @@ All notable changes to CoPanel are documented in this file.
 
 ### English
 
+**CoPanel 1.1.25: installs no longer fail on dangling nginx symlinks; failed installs bring the panel back**
+
+- **Installer self-healing.** Before any `nginx -t` (the early nginx-only htpasswd group setup and Step 5), `scripts/install.sh` removes only dangling symlinks (links whose target no longer exists) from `/etc/nginx/sites-enabled` and `/etc/nginx/conf.d`, and logs each one it removes. Regular files and working symlinks are never touched. A dangling `sites-enabled/copanel` link is removed and recreated pointing at `sites-available/copanel`. This fixes upgrades that stopped in Step 5 with `open() "/etc/nginx/sites-enabled/000-default" failed (2: No such file or directory)`.
+- **Panel is not left down.** Step 2 stops a running `copanel` service. If the install then fails before Step 7 starts it again, an EXIT trap starts `copanel` again, keeps the original exit code and still runs any EXIT trap that was already set. The Panel Update runner also checks after a failed or killed install: if `copanel` was running before the update and is stopped afterwards, it starts it again.
+- **Web Manager 1.3.6.** Enable, disable, delete and the enabled/disabled status of a site now consider every symlink in `sites-enabled` that points to that site's file in `sites-available`, whatever the link is called. Deleting the `default` site now also removes an alias such as `000-default` instead of leaving it dangling; disabling removes all such links; enabling does not add a second link when an alias already enables the site; the site list shows such a site as enabled. Only symlinks that resolve to that exact file are removed.
+- **Included from main:** File Manager 1.0.21 (tab fixes: `+` opens the default folder, switching tabs shows that tab's files immediately from a per-tab cache, stale folder listings are cancelled).
+- `frontend/prebuilt/dist.tar.gz` is unchanged from main after the File Manager 1.0.21 fix.
+
 **CoPanel 1.1.24: hotfix for install.sh overwriting /etc/nginx/nginx.conf**
 
 - **Installer.** 1.1.23 added a second `copanel_nginx_conf_path()` to `scripts/install.sh` (for the main `nginx.conf`, used by the nginx-only htpasswd group). Bash silently lets a later definition replace an earlier one, so Step 5 resolved the CoPanel site file to `/etc/nginx/nginx.conf` and wrote the vhost (starting with `upstream copanel_backend`) over the main config; `nginx -t` then failed with `"upstream" directive is not allowed here`. The new function is renamed to `copanel_nginx_main_conf_path()`. Step 5 now refuses to continue if the site path is empty or named `nginx.conf`, so the main config can never be overwritten this way. Regression tests fail on any duplicate bash function in `scripts/install.sh` or `scripts/uninstall.sh`, check both path functions, and run the real Step 5 to confirm the site goes to `sites-available/copanel`, `nginx.conf` is untouched and `nginx -t` passes.
@@ -215,6 +223,12 @@ All notable changes to CoPanel are documented in this file.
 - Project list status uses a single `docker ps` instead of N× `compose ps`.
 
 ### Tiếng Việt (tóm tắt)
+
+- CoPanel 1.1.25:
+  - `install.sh` tự dọn các symlink nginx bị hỏng (đích không còn tồn tại) trong `/etc/nginx/sites-enabled` và `/etc/nginx/conf.d` trước mọi lần chạy `nginx -t`, có ghi log từng link đã xoá; không đụng file thường hay symlink còn tốt. Link `sites-enabled/copanel` bị hỏng sẽ được tạo lại. Sửa lỗi cập nhật dừng ở Bước 5 với `open() "/etc/nginx/sites-enabled/000-default" failed`.
+  - Nếu cài đặt/cập nhật lỗi sau khi Bước 2 đã dừng service `copanel` và trước khi Bước 7 bật lại, `install.sh` tự bật lại `copanel` để panel không bị 502; mã thoát giữ nguyên. Trình cập nhật qua web cũng bật lại `copanel` nếu lần cập nhật lỗi hoặc bị kill làm panel bị tắt.
+  - Web Manager 1.3.6: bật, tắt, xoá và trạng thái site nhận diện mọi symlink trong `sites-enabled` trỏ tới file site đó, kể cả tên khác như `000-default`. Xoá site `default` không còn để lại link hỏng; bật site không tạo link trùng khi đã có link tên khác.
+  - Có sẵn bản sửa File Manager 1.0.21 (nút `+` mở thư mục mặc định, chuyển thẻ hiện ngay file của thẻ đó, huỷ yêu cầu tải thư mục cũ).
 
 - CoPanel 1.1.24:
   - Sửa lỗi `install.sh` của 1.1.23 ghi đè `/etc/nginx/nginx.conf`: PR #99 thêm một hàm `copanel_nginx_conf_path()` thứ hai, bash lặng lẽ dùng định nghĩa sau đè định nghĩa trước, nên Bước 5 ghi vhost của panel (bắt đầu bằng `upstream`) vào file cấu hình chính của nginx và `nginx -t` báo lỗi. Hàm mới được đổi tên thành `copanel_nginx_main_conf_path()`; Bước 5 dừng lại nếu đường dẫn site rỗng hoặc tên là `nginx.conf`. Thêm test hồi quy bắt mọi hàm bash bị định nghĩa trùng trong `install.sh`/`uninstall.sh` và chạy thật Bước 5 để kiểm tra `nginx.conf` không bị đụng tới.
