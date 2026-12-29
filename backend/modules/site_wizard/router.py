@@ -86,6 +86,7 @@ def start_wizard(req: WizardCreateRequest, user: Dict[str, Any] = Depends(requir
         database_password=req.database_password,
         issue_ssl=resolved["issue_ssl"],
         ssl_email=resolved["ssl_email"],
+        requested_by=user,
     )
 
     async def _handler(job, request: WizardRequest):

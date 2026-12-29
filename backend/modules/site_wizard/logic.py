@@ -57,6 +57,7 @@ class WizardRequest:
     database_password: Optional[str] = None
     issue_ssl: bool = False
     ssl_email: Optional[str] = None
+    requested_by: Optional[Dict[str, Any]] = None
 
 
 @dataclass
@@ -1270,7 +1271,8 @@ def _provision(job, req, template_id, domain, doc_root, rollback, DBManager, SSL
             proxy_port=req.proxy_port,
         )
         try:
-            res = web_router.create_site(create_payload)
+            # Called directly, so the FastAPI dependency must be passed by hand.
+            res = web_router.create_site(create_payload, user=req.requested_by or {"role": "none"})
         except HTTPException as exc:
             raise RuntimeError(f"Web vhost creation failed: {exc.detail}") from exc
         if not isinstance(res, dict) or res.get("status") != "success":
