@@ -23,6 +23,8 @@ from core.validators import (
     validate_mysql_host,
 )
 
+from .provision import MockProvisioner, require_ok
+
 _DB_NAME_SAFE = re.compile(r"^[a-zA-Z0-9_]{1,64}$")
 _FORBIDDEN_DUMPS = frozenset(
     {"information_schema", "performance_schema", "mysql", "sys"}
@@ -64,6 +66,25 @@ def _mysql_ok(res: subprocess.CompletedProcess) -> None:
     if res.returncode != 0:
         detail = (res.stderr or res.stdout or "mysql failed").strip()
         raise RuntimeError(detail or "mysql failed")
+
+
+def _account_hosts(host: str) -> List[str]:
+    """``localhost`` and ``127.0.0.1`` are separate MySQL accounts, so use both."""
+    twin = {"localhost": "127.0.0.1", "127.0.0.1": "localhost"}.get(host)
+    return [host, twin] if twin else [host]
+
+
+def _create_database_sql(name: str, *, if_not_exists: bool) -> str:
+    guard = "IF NOT EXISTS " if if_not_exists else ""
+    return f"CREATE DATABASE {guard}`{name}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
+
+
+def _create_user_sql(username: str, host: str, password: str) -> str:
+    return f"CREATE USER '{username}'@'{host}' IDENTIFIED BY '{escape_mysql_literal(password)}';"
+
+
+def _grant_sql(db_pattern: str, username: str, host: str) -> str:
+    return f"GRANT ALL PRIVILEGES ON `{db_pattern}`.* TO '{username}'@'{host}';"
 
 
 def _format_storage_size(size_bytes: float) -> str:
@@ -294,11 +315,7 @@ GROUP BY s.schema_name;
             return {"status": "success", "message": f"Database '{name}' created successfully (Mock fallback)."}
 
         try:
-            sql = (
-                f"CREATE DATABASE IF NOT EXISTS `{name}` "
-                "CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
-            )
-            _mysql_ok(_mysql_stdin(sql))
+            _mysql_ok(_mysql_stdin(_create_database_sql(name, if_not_exists=True)))
             return {"status": "success", "message": f"Database '{name}' created successfully."}
         except Exception as e:
             return {"status": "error", "message": str(e)}
@@ -412,22 +429,14 @@ GROUP BY s.schema_name;
 
         try:
             safe_pwd = escape_mysql_literal(password)
-            hosts = [host]
-            if host == "localhost":
-                hosts.append("127.0.0.1")
-            elif host == "127.0.0.1":
-                hosts.append("localhost")
-
             statements = []
-            for user_host in dict.fromkeys(hosts):
+            for user_host in _account_hosts(host):
                 statements.append(
                     f"CREATE USER IF NOT EXISTS '{username}'@'{user_host}' IDENTIFIED BY '{safe_pwd}';"
                     f"ALTER USER '{username}'@'{user_host}' IDENTIFIED BY '{safe_pwd}';"
                 )
                 if dbname and dbname != "all_databases":
-                    statements.append(
-                        f"GRANT ALL PRIVILEGES ON `{dbname}`.* TO '{username}'@'{user_host}';"
-                    )
+                    statements.append(_grant_sql(dbname, username, user_host))
             statements.append("FLUSH PRIVILEGES;")
             _mysql_ok(_mysql_stdin("".join(statements)))
 
@@ -436,16 +445,24 @@ GROUP BY s.schema_name;
             return {"status": "error", "message": str(e)}
 
     @staticmethod
-    def _query_lines(sql: str) -> List[str]:
+    def _query_column(sql: str) -> List[str]:
+        """First column of a one-statement query; raises if mysql fails."""
         res = _mysql_stdin(sql, timeout=15)
         _mysql_ok(res)
-        lines = []
-        for line in (res.stdout or "").splitlines():
-            text = line.strip()
-            if not text or text.lower() in {"db", "user", "database"}:
-                continue
-            lines.append(text.split("\t", 1)[0])
-        return lines
+        # --batch prints a header row first, and nothing at all for an empty result.
+        return [line.split("\t", 1)[0] for line in (res.stdout or "").splitlines()[1:]]
+
+    @staticmethod
+    def _schema_on_server(name: str) -> bool:
+        return bool(DBManager._query_column(
+            f"SELECT 1 FROM information_schema.SCHEMATA WHERE BINARY SCHEMA_NAME='{name}';"
+        ))
+
+    @staticmethod
+    def _account_on_server(username: str) -> bool:
+        return bool(DBManager._query_column(
+            f"SELECT 1 FROM mysql.user WHERE User='{username}';"
+        ))
 
     @staticmethod
     def database_exists(name: str) -> bool:
@@ -453,7 +470,7 @@ GROUP BY s.schema_name;
         if _use_mock() or not shutil.which("mysql"):
             return any(db.get("name") == name for db in DBManager._load_mock_dbs()) if _use_mock() else False
         try:
-            return name in DBManager._query_lines(f"SHOW DATABASES LIKE '{name}';")
+            return DBManager._schema_on_server(name)
         except Exception:
             return False
 
@@ -462,8 +479,9 @@ GROUP BY s.schema_name;
         username = validate_db_username(username)
         if not shutil.which("mysql"):
             return []
-        return DBManager._query_lines(
-            f"SELECT Db FROM mysql.db WHERE User='{username}';"
+        # Grants may store ``my\\_db`` (literal underscore); report the plain name.
+        return DBManager._query_column(
+            f"SELECT REPLACE(Db, CHAR(92), '') FROM mysql.db WHERE User='{username}';"
         )
 
     @staticmethod
@@ -471,9 +489,23 @@ GROUP BY s.schema_name;
         username = validate_db_username(username)
         if not shutil.which("mysql"):
             return False
-        return username in DBManager._query_lines(
-            f"SELECT User FROM mysql.user WHERE User='{username}';"
-        )
+        return DBManager._account_on_server(username)
+
+    @staticmethod
+    def provisioner():
+        """Engine used by ``provision.create_database_with_user``."""
+        if IS_WINDOWS or (_use_mock() and not shutil.which("mysql")):
+            return MockProvisioner(
+                validate_name=_MySQLProvisioner.validate_name,
+                generate_password=DBManager.generate_password,
+                databases=DBManager._load_mock_dbs,
+                users=DBManager._load_mock_users,
+                create_database=DBManager.create_database,
+                create_user=lambda db, user, pwd: DBManager.create_user(user, "localhost", pwd, db),
+                delete_database=DBManager.delete_database,
+                delete_user=lambda user: DBManager.delete_user(user, "localhost"),
+            )
+        return _MySQLProvisioner()
 
     @staticmethod
     def ensure_site_user(username: str, host: str, password: str, dbname: str) -> Dict[str, Any]:
@@ -506,22 +538,11 @@ GROUP BY s.schema_name;
                     ),
                 }
             exists = DBManager.mysql_user_exists(username)
-            hosts = [host]
-            if host == "localhost":
-                hosts.append("127.0.0.1")
-            elif host == "127.0.0.1":
-                hosts.append("localhost")
+            hosts = _account_hosts(host)
             statements = []
             if not exists:
-                safe_pwd = escape_mysql_literal(password)
-                for user_host in dict.fromkeys(hosts):
-                    statements.append(
-                        f"CREATE USER '{username}'@'{user_host}' IDENTIFIED BY '{safe_pwd}';"
-                    )
-            for user_host in dict.fromkeys(hosts):
-                statements.append(
-                    f"GRANT ALL PRIVILEGES ON `{dbname}`.* TO '{username}'@'{user_host}';"
-                )
+                statements.extend(_create_user_sql(username, h, password) for h in hosts)
+            statements.extend(_grant_sql(dbname, username, h) for h in hosts)
             statements.append("FLUSH PRIVILEGES;")
             _mysql_ok(_mysql_stdin("".join(statements)))
             if exists:
@@ -595,6 +616,45 @@ GROUP BY s.schema_name;
             return {"status": "success", "message": f"Password updated for '{username}'."}
         except Exception as e:
             return {"status": "error", "message": str(e)}
+
+
+class _MySQLProvisioner:
+    accounts = tuple(_account_hosts("localhost"))
+    generate_password = staticmethod(DBManager.generate_password)
+
+    @staticmethod
+    def validate_name(name: str) -> str:
+        name = validate_db_name(name)
+        if not DBManager.validate_mysql_db_name(name):
+            raise ValueError("Database name is reserved.")
+        return name
+
+    def unavailable(self):
+        return None if shutil.which("mysql") else _mysql_missing()["message"]
+
+    def database_exists(self, name: str) -> bool:
+        return DBManager._schema_on_server(name)
+
+    def user_exists(self, user: str) -> bool:
+        return DBManager._account_on_server(user)
+
+    def create_database(self, name: str) -> None:
+        _mysql_ok(_mysql_stdin(_create_database_sql(name, if_not_exists=False)))
+
+    def create_account(self, name: str, user: str, account: str, password: str) -> None:
+        _mysql_ok(_mysql_stdin(_create_user_sql(user, account, password)))
+
+    def grant(self, name: str, user: str) -> None:
+        # Unescaped, ``_`` is a wildcard and ``my_app`` would also cover ``myXapp``.
+        pattern = name.replace("_", "\\_")
+        grants = "".join(_grant_sql(pattern, user, host) for host in self.accounts)
+        _mysql_ok(_mysql_stdin(grants + "FLUSH PRIVILEGES;"))
+
+    def drop_database(self, name: str) -> None:
+        require_ok(DBManager.delete_database(name))
+
+    def drop_account(self, user: str, account: str) -> None:
+        require_ok(DBManager.delete_user(user, account))
 
 
 def _pipe_to_file(producer, consumer, out_path, timeout=3600):

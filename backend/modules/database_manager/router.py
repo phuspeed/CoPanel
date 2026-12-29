@@ -7,9 +7,10 @@ unified API (mysql / postgres) consumed by the new dashboard widgets and
 Site Wizard.
 """
 import os
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from core.api import ApiError
 from core.auth import require_module
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
@@ -17,6 +18,7 @@ from starlette.background import BackgroundTask
 
 from .logic import DBManager
 from .postgres import PostgresManager
+from .provision import create_database_with_user
 
 router = APIRouter(dependencies=[Depends(require_module("database_manager"))])
 
@@ -136,6 +138,12 @@ class EngineCreateDB(BaseModel):
     name: str
 
 
+class EngineCreateDBWithUser(BaseModel):
+    name: str
+    user: Optional[str] = None
+    password: Optional[str] = None
+
+
 class EngineCreateUser(BaseModel):
     user: str
     password: str
@@ -201,6 +209,16 @@ def engine_list(engine: str) -> Dict[str, Any]:
 def engine_create(engine: str, req: EngineCreateDB) -> Dict[str, Any]:
     impl = _engine(engine)
     return _unwrap_result(impl.create_database(req.name))
+
+
+@router.post("/engines/{engine}/databases/with-user")
+def engine_create_with_user(engine: str, req: EngineCreateDBWithUser) -> Dict[str, Any]:
+    """Create a database and its dedicated user, or nothing at all."""
+    res = create_database_with_user(_engine(engine).provisioner(), req.name, req.user, req.password)
+    if res["status"] == "error":
+        conflict = res["code"] in ("DB_EXISTS", "USER_EXISTS")
+        raise ApiError(res["code"], res["message"], http_status=409 if conflict else 400)
+    return res
 
 
 @router.delete("/engines/{engine}/databases/{name}")
