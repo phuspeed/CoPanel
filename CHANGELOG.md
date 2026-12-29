@@ -6,6 +6,16 @@ All notable changes to CoPanel are documented in this file.
 
 ### English
 
+**CoPanel 1.1.26: Cron Manager edit/run history, database with dedicated user, website backup/PHP limits/permissions, File Manager recycle bin**
+
+- **Cron Manager 1.0.10.** Edit an existing job, run a job now, see the next run time, and view the last runs (exit code, duration, output) of each job. Managed jobs run through `/opt/copanel/config/cron_runner.py`, which applies the same backslash rules as Debian cron, does not stay alive for background children, and records each run. Cron Manager, Backup Manager 1.2.17 and SSL Manager 1.1.6 share one crontab lock and read/write the crontab byte-exact, so they no longer overwrite each other's entries. `scripts/uninstall.sh` restores converted jobs to plain crontab lines before removing CoPanel.
+- **Database Manager 1.1.2.** Create a database together with its own dedicated user in one step (MySQL/MariaDB and PostgreSQL); if any step fails, nothing is left behind. The older "create user" action no longer overwrites the password of an existing user, and on PostgreSQL 15+ a new user can create tables in schema `public`. Deleting a PostgreSQL user now also removes its grants and hands its tables to the admin role, so the delete no longer fails with "some objects depend on it".
+- **Web Manager 1.3.7.** New row actions download a backup of one website (files, optional database dump, vhost) through a single-use ticket, and fix file permissions of a website (symlinks are not followed, `artisan` keeps its execute bit, `.env`/`wp-config.php` stay at most 0640). PHP Manager can quickly set upload, memory and execution-time limits. Admin uploads and extracts into a website keep the website's owner. The "Create new DB user" form now shows the real error, for example "already exists".
+- **Site Wizard 1.0.3.** Creating a site no longer fails with `'Depends' object has no attribute 'get'`; the wizard uses the same ownership rules as Web Manager.
+- **File Manager 1.0.22.** Deleted files go to a recycle bin and can be restored or purged; items are kept for 30 days. Permanent delete is still available.
+- `frontend/prebuilt/dist.tar.gz` is rebuilt from this release's frontend source.
+- **Rollback note:** after Cron Manager has opened or changed jobs on 1.1.26, managed crontab lines call `cron_runner.py`. If the panel code is later put back to 1.1.25, those lines keep working while `/opt/copanel/config/cron_runner.py` stays in place; the next add, edit, pause or delete in the 1.1.25 Cron Manager rewrites them as plain commands again.
+
 **CoPanel 1.1.25: installs no longer fail on dangling nginx symlinks; failed installs bring the panel back**
 
 - **Installer self-healing.** Before any `nginx -t` (the early nginx-only htpasswd group setup and Step 5), `scripts/install.sh` removes only dangling symlinks (links whose target no longer exists) from `/etc/nginx/sites-enabled` and `/etc/nginx/conf.d`, and logs each one it removes. Regular files and working symlinks are never touched. A dangling `sites-enabled/copanel` link is removed and recreated pointing at `sites-available/copanel`. This fixes upgrades that stopped in Step 5 with `open() "/etc/nginx/sites-enabled/000-default" failed (2: No such file or directory)`.
@@ -223,6 +233,15 @@ All notable changes to CoPanel are documented in this file.
 - Project list status uses a single `docker ps` instead of N× `compose ps`.
 
 ### Tiếng Việt (tóm tắt)
+
+- CoPanel 1.1.26:
+  - Cron Manager 1.0.10: sửa job đã có, chạy ngay, xem lần chạy kế tiếp và lịch sử các lần chạy (mã thoát, thời gian, output). Job do CoPanel quản lý chạy qua `/opt/copanel/config/cron_runner.py`. Cron Manager, Backup Manager 1.2.17 và SSL Manager 1.1.6 dùng chung một khoá crontab nên không còn ghi đè lẫn nhau. `scripts/uninstall.sh` trả các job đã chuyển đổi về dòng crontab thường trước khi gỡ CoPanel.
+  - Database Manager 1.1.2: tạo database kèm user riêng trong một bước (MySQL/MariaDB và PostgreSQL), lỗi giữa chừng thì không để lại gì. Tạo user theo cách cũ không còn ghi đè mật khẩu của user đã tồn tại; trên PostgreSQL 15+ user mới tạo được bảng trong schema `public`. Xoá user PostgreSQL không còn lỗi "some objects depend on it".
+  - Web Manager 1.3.7: tải backup từng website (file, database tuỳ chọn, vhost), sửa phân quyền file của website, chỉnh nhanh giới hạn upload/memory/thời gian chạy của PHP. Admin upload hoặc giải nén vào website thì giữ chủ sở hữu của website. Form tạo DB user hiện đúng lỗi, ví dụ "already exists".
+  - Site Wizard 1.0.3: sửa lỗi tạo site báo `'Depends' object has no attribute 'get'`.
+  - File Manager 1.0.22: file xoá sẽ vào thùng rác, khôi phục hoặc xoá hẳn được; giữ 30 ngày.
+  - `frontend/prebuilt/dist.tar.gz` được build lại từ source frontend của bản này.
+  - Lưu ý khi quay về 1.1.25: các dòng cron đã chuyển sang `cron_runner.py` vẫn chạy nếu file runner còn trong `/opt/copanel/config`; lần thêm, sửa, tạm dừng hoặc xoá job kế tiếp trên 1.1.25 sẽ ghi lại chúng thành lệnh thường.
 
 - CoPanel 1.1.25:
   - `install.sh` tự dọn các symlink nginx bị hỏng (đích không còn tồn tại) trong `/etc/nginx/sites-enabled` và `/etc/nginx/conf.d` trước mọi lần chạy `nginx -t`, có ghi log từng link đã xoá; không đụng file thường hay symlink còn tốt. Link `sites-enabled/copanel` bị hỏng sẽ được tạo lại. Sửa lỗi cập nhật dừng ở Bước 5 với `open() "/etc/nginx/sites-enabled/000-default" failed`.
