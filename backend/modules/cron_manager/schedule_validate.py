@@ -28,8 +28,8 @@ def _validate_field(name: str, value: str, lo: int, hi: int) -> None:
     raw = (value or "").strip()
     if not raw:
         raise ValueError(f"Invalid cron {name}: empty value.")
-    if "\n" in raw or "\r" in raw:
-        raise ValueError(f"Invalid cron {name}: newlines are not allowed.")
+    if len(raw.split()) != 1:
+        raise ValueError(f"Invalid cron {name}: spaces and newlines are not allowed.")
 
     parts = raw.split(",")
     for part in parts:

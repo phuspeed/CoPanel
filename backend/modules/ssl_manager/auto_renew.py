@@ -10,7 +10,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict
 
-from core.cron_system import ensure_cron_service
+from core.cron_system import (
+    crontab_lock,
+    ensure_cron_service,
+    read_crontab_bytes,
+    split_crontab_lines,
+    write_crontab_bytes,
+)
 
 IS_WINDOWS = os.name == "nt"
 CONFIG_DIR = Path("/opt/copanel/config") if not IS_WINDOWS else Path("./test_copanel/config")
@@ -135,24 +141,26 @@ class AutoRenewManager:
     def remove_crontab() -> None:
         if IS_WINDOWS:
             return
-        res = subprocess.run(["crontab", "-l"], capture_output=True, text=True)
-        current_cron = res.stdout if res.returncode == 0 else ""
-        clean_lines = []
-        in_block = False
-        for line in current_cron.splitlines():
-            if line.strip() == CRON_TAG_START:
-                in_block = True
-                continue
-            if line.strip() == CRON_TAG_END:
-                in_block = False
-                continue
-            if in_block:
-                continue
-            if _is_ssl_cron_line(line):
-                continue
-            clean_lines.append(line)
-        new_cron_text = "\n".join(clean_lines).rstrip() + "\n"
-        subprocess.run(["crontab", "-"], input=new_cron_text, text=True, capture_output=True)
+        with crontab_lock():
+            current_cron = read_crontab_bytes()
+            if not current_cron:
+                return
+            clean_lines = []
+            in_block = False
+            for line in split_crontab_lines(current_cron):
+                if line.strip() == CRON_TAG_START:
+                    in_block = True
+                    continue
+                if line.strip() == CRON_TAG_END:
+                    in_block = False
+                    continue
+                if in_block:
+                    continue
+                if _is_ssl_cron_line(line):
+                    continue
+                clean_lines.append(line)
+            new_cron_text = "".join(line + "\n" for line in clean_lines)
+            write_crontab_bytes(new_cron_text)
 
     @staticmethod
     def sync_crontab() -> None:
@@ -175,27 +183,24 @@ class AutoRenewManager:
             f">> {shlex.quote(str(log_file))} 2>&1"
         )
 
-        res = subprocess.run(["crontab", "-l"], capture_output=True, text=True)
-        current_cron = res.stdout if res.returncode == 0 else ""
-        clean_lines = []
-        in_block = False
-        for line in current_cron.splitlines():
-            if line.strip() == CRON_TAG_START:
-                in_block = True
-                continue
-            if line.strip() == CRON_TAG_END:
-                in_block = False
-                continue
-            if in_block:
-                continue
-            if _is_ssl_cron_line(line):
-                continue
-            clean_lines.append(line)
+        with crontab_lock():
+            current_cron = read_crontab_bytes()
+            clean_lines = []
+            in_block = False
+            for line in split_crontab_lines(current_cron):
+                if line.strip() == CRON_TAG_START:
+                    in_block = True
+                    continue
+                if line.strip() == CRON_TAG_END:
+                    in_block = False
+                    continue
+                if in_block:
+                    continue
+                if _is_ssl_cron_line(line):
+                    continue
+                clean_lines.append(line)
 
-        clean_lines.extend([CRON_TAG_START, cron_line, CRON_TAG_END])
-        new_cron_text = "\n".join(clean_lines).rstrip() + "\n"
-        proc = subprocess.run(["crontab", "-"], input=new_cron_text, text=True, capture_output=True)
-        if proc.returncode != 0:
-            err = (proc.stderr or proc.stdout or "").strip() or "crontab write failed"
-            raise RuntimeError(err)
+            clean_lines.extend([CRON_TAG_START, cron_line, CRON_TAG_END])
+            new_cron_text = "".join(line + "\n" for line in clean_lines)
+            write_crontab_bytes(new_cron_text)
         ensure_cron_service()

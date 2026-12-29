@@ -248,8 +248,33 @@ preserve_referenced_copanel_paths() {
     fi
 }
 
+# 2b. Restore converted CoPanel cron jobs to plain cron lines before deleting $CoPanel_HOME
+restore_copanel_cron_jobs() {
+    local db="${CoPanel_HOME}/config/cron_manager.db"
+    local runner="${CoPanel_HOME}/config/cron_runner.py"
+    local fallback="${CoPanel_HOME}/backend/modules/cron_manager/runner.py"
+    [[ -f "$db" ]] || return 0
+    command -v crontab >/dev/null 2>&1 || return 0
+    command -v python3 >/dev/null 2>&1 || return 0
+    local script=""
+    if [[ -f "$runner" ]]; then
+        script="$runner"
+    elif [[ -f "$fallback" ]]; then
+        script="$fallback"
+    else
+        return 0
+    fi
+    log_info "Restoring CoPanel cron jobs to plain crontab lines..."
+    if python3 -I -S "$script" --restore-crontab --db "$db"; then
+        log_success "CoPanel cron jobs restored to plain crontab lines"
+    else
+        log_warning "Could not restore CoPanel cron jobs automatically; check crontab -l."
+    fi
+}
+
 # 3. Removing directories
 if [[ -d "$CoPanel_HOME" ]]; then
+    restore_copanel_cron_jobs
     log_info "Deleting installation folder: $CoPanel_HOME..."
     if [[ "$UNINSTALL_MODE" == "2" ]]; then
         rm -rf "$CoPanel_HOME"

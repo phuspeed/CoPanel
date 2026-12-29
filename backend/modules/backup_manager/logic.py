@@ -16,9 +16,16 @@ from pathlib import Path
 from datetime import datetime
 from typing import Optional, Tuple
 
-from core.cron_system import ensure_cron_service
+from core.cron_system import (
+    crontab_lock,
+    ensure_cron_service,
+    read_crontab_bytes,
+    split_crontab_lines,
+    write_crontab_bytes,
+)
+from core.paths import config_dir
 
-DB_PATH = Path("/opt/copanel/config/backup_manager.db")
+DB_PATH = config_dir() / "backup_manager.db"
 CRON_TAG_START = "# BEGIN COPANEL BACKUP"
 CRON_TAG_END = "# END COPANEL BACKUP"
 BACKUP_DIR = Path("/opt/copanel/backups")
@@ -535,50 +542,46 @@ class ProfileManager:
         python_bin = _resolve_python_bin()
         run_script = str(RUN_SYNC_SCRIPT)
 
-        res = subprocess.run(["crontab", "-l"], capture_output=True, text=True)
-        current_cron = res.stdout if res.returncode == 0 else ""
-
-        lines = current_cron.splitlines()
-        clean_lines = []
-        in_block = False
-        for line in lines:
-            if line.strip() == CRON_TAG_START:
-                in_block = True
-                continue
-            if line.strip() == CRON_TAG_END:
-                in_block = False
-                continue
-            if in_block:
-                continue
-            if _is_orphan_backup_cron_line(line):
-                continue
-            clean_lines.append(line)
-
-        new_block = [CRON_TAG_START]
-        for p in profiles:
-            if p["is_active"] and p.get("cron_expression"):
-                expr = p["cron_expression"].strip()
-                parts = expr.split()
-                if len(parts) != 5:
+        with crontab_lock():
+            current_cron = read_crontab_bytes()
+            lines = split_crontab_lines(current_cron)
+            clean_lines = []
+            in_block = False
+            for line in lines:
+                if line.strip() == CRON_TAG_START:
+                    in_block = True
                     continue
-                pid = p["id"]
-                log_file = LOG_DIR / f"backup_{pid}.log"
-                cmd = (
-                    f"{expr} PATH={DEFAULT_CRON_PATH} RCLONE_CONFIG={shlex.quote(rclone_config)} "
-                    f"{shlex.quote(python_bin)} {shlex.quote(run_script)} {pid} "
-                    f">> {shlex.quote(str(log_file))} 2>&1"
-                )
-                new_block.append(cmd)
-        new_block.append(CRON_TAG_END)
+                if line.strip() == CRON_TAG_END:
+                    in_block = False
+                    continue
+                if in_block:
+                    continue
+                if _is_orphan_backup_cron_line(line):
+                    continue
+                clean_lines.append(line)
 
-        if len(new_block) > 2:
-            clean_lines.extend(new_block)
+            new_block = [CRON_TAG_START]
+            for p in profiles:
+                if p["is_active"] and p.get("cron_expression"):
+                    expr = p["cron_expression"].strip()
+                    parts = expr.split()
+                    if len(parts) != 5:
+                        continue
+                    pid = p["id"]
+                    log_file = LOG_DIR / f"backup_{pid}.log"
+                    cmd = (
+                        f"{expr} PATH={DEFAULT_CRON_PATH} RCLONE_CONFIG={shlex.quote(rclone_config)} "
+                        f"{shlex.quote(python_bin)} {shlex.quote(run_script)} {pid} "
+                        f">> {shlex.quote(str(log_file))} 2>&1"
+                    )
+                    new_block.append(cmd)
+            new_block.append(CRON_TAG_END)
 
-        new_cron_text = "\n".join(clean_lines).rstrip() + "\n"
-        proc = subprocess.run(["crontab", "-"], input=new_cron_text, text=True, capture_output=True)
-        if proc.returncode != 0:
-            err = (proc.stderr or proc.stdout or "").strip() or "crontab write failed"
-            raise RuntimeError(err)
+            if len(new_block) > 2:
+                clean_lines.extend(new_block)
+
+            new_cron_text = "".join(line + "\n" for line in clean_lines)
+            write_crontab_bytes(new_cron_text)
         ensure_cron_service()
 
 

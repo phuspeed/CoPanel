@@ -8,6 +8,7 @@ import ModuleSidebarLayout from '../../core/shell/ModuleSidebarLayout';
 import WindowModal from '../../core/shell/WindowModal';
 import WebManagerSidebar, { type WebManagerTab } from './components/WebManagerSidebar';
 import PhpManagerPanel from './components/PhpManagerPanel';
+import SiteToolsModal, { type SiteAction } from './components/SiteToolsModal';
 import * as Icons from 'lucide-react';
 import { jobsApi } from '../../core/platform';
 
@@ -28,6 +29,7 @@ export default function WebManagerDashboard() {
 
   // Tab 1: Sites States
   const [sites, setSites] = useState<SiteItem[]>([]);
+  const [siteAction, setSiteAction] = useState<SiteAction | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -121,6 +123,8 @@ export default function WebManagerDashboard() {
       active: 'Active',
       inactive: 'Inactive',
       editConfig: 'Edit Config',
+      downloadBackup: 'Download backup',
+      fixPermissions: 'Fix permissions',
       save: 'Save Configuration',
       saving: 'Saving...',
       saveMsg: '✓ Configuration successfully updated and reloaded.',
@@ -216,6 +220,8 @@ export default function WebManagerDashboard() {
       active: 'Bật',
       inactive: 'Tắt',
       editConfig: 'Sửa cấu hình',
+      downloadBackup: 'Tải bản sao lưu',
+      fixPermissions: 'Sửa phân quyền',
       save: 'Lưu cấu hình',
       saving: 'Đang lưu...',
       saveMsg: '✓ Tệp cấu hình đã được cập nhật và tải lại thành công.',
@@ -295,6 +301,28 @@ export default function WebManagerDashboard() {
   };
 
   const tr = t[language || 'en'];
+
+  const siteToolButtons = (item: SiteItem) =>
+    item.root && item.root !== 'unknown' &&
+    ([
+      ['backup', tr.downloadBackup, Icons.Download],
+      ['permissions', tr.fixPermissions, Icons.ShieldCheck],
+    ] as const).map(([kind, label, Icon]) => (
+      <button
+        key={kind}
+        type="button"
+        onClick={() =>
+          setSiteAction({ kind, filename: item.filename, engine: item.engine || 'nginx', domain: item.domain })
+        }
+        className={`p-2 rounded-xl border transition ${
+          isDark ? 'bg-slate-800 hover:bg-slate-700 border-slate-700' : 'bg-slate-50 hover:bg-slate-100 border-slate-200'
+        }`}
+        title={label}
+        aria-label={label}
+      >
+        <Icon className="w-3.5 h-3.5 text-blue-500" />
+      </button>
+    ));
 
   // Data Fetchers
   const fetchSites = async () => {
@@ -831,7 +859,9 @@ export default function WebManagerDashboard() {
       });
       const d = await response.json();
       if (!response.ok) {
-        throw new Error(d.detail || 'Failed to create user');
+        // The API error envelope carries the reason in error.message (e.g. "User 'x' already exists.").
+        const reason = d.detail || (d.error && typeof d.error.message === 'string' ? d.error.message : '');
+        throw new Error(reason || 'Failed to create user');
       }
       setNewDbUser('');
       setNewDbPass('');
@@ -1017,6 +1047,7 @@ export default function WebManagerDashboard() {
                         </td>
                         <td className="p-4 text-center">
                           <div className="flex items-center justify-center gap-2">
+                            {siteToolButtons(item)}
                             <button
                               onClick={() => openViewModal(item)}
                               className={`p-2 rounded-xl border transition ${
@@ -1086,6 +1117,7 @@ export default function WebManagerDashboard() {
                       </div>
                     </div>
                     <div className="flex items-center justify-end border-t pt-3 dark:border-slate-800 gap-2">
+                      {siteToolButtons(item)}
                       <button
                         onClick={() => openViewModal(item)}
                         className={`p-2 rounded-xl border transition ${
@@ -1640,6 +1672,14 @@ export default function WebManagerDashboard() {
       )}
         </main>
       </ModuleSidebarLayout>
+
+      <SiteToolsModal
+        key={siteAction ? `${siteAction.kind}:${siteAction.engine}:${siteAction.filename}` : 'closed'}
+        action={siteAction}
+        isDark={isDark}
+        language={language || 'en'}
+        onClose={() => setSiteAction(null)}
+      />
 
       <WindowModal
         open={!!viewingSite}

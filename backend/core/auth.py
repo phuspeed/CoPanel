@@ -116,6 +116,8 @@ _QUERY_TOKEN_PATHS = frozenset({"/api/platform/events"})
 _QUERY_TOKEN_PREFIXES = (
     "/api/backup_manager/stream_task",
     "/api/terminal/ws",
+    # Native browser download of a website backup (large file, no fetch/blob).
+    "/api/web_manager/sites/backup/download",
     # AppStore modules (EventSource / WebSocket)
     "/api/cloud_sync/stream_pair",
     "/api/web_browser/ws",

@@ -51,6 +51,8 @@ export default function FileSidebar({ fm }: { fm: FileManagerState }) {
     fsVersion,
     transferItems,
     enqueueUploads,
+    trashOpen,
+    openTrash,
   } = fm;
   const [width, setWidth] = useState(initialWidth);
   const drag = useRef<{ startX: number; startW: number } | null>(null);
@@ -110,7 +112,7 @@ export default function FileSidebar({ fm }: { fm: FileManagerState }) {
           <nav className="space-y-0.5">
             {PLACES.map((place) => {
               const Icon = placeIcon[place.icon];
-              const active = currentPath === place.path;
+              const active = !trashOpen && currentPath === place.path;
               return (
                 <button
                   key={place.id}
@@ -124,6 +126,17 @@ export default function FileSidebar({ fm }: { fm: FileManagerState }) {
                 </button>
               );
             })}
+            <button
+              type="button"
+              data-testid="fm-trash-entry"
+              aria-current={trashOpen ? 'page' : undefined}
+              onClick={openTrash}
+              className={cn(chromeNavItem(isDark, trashOpen, 'sky'), 'text-xs')}
+              title={tr.recycleBin}
+            >
+              <Icons.Trash2 className={chromeNavIcon(isDark, trashOpen, 'sky')} />
+              <span className="truncate font-medium">{tr.recycleBin}</span>
+            </button>
           </nav>
         </section>
 
