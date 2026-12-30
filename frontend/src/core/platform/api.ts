@@ -47,13 +47,21 @@ export async function api<T = any>(path: string, opts: ApiOptions = {}): Promise
   }
 
   const res = await fetch(path, init);
-  let body: any = null;
   const text = await res.text();
-  if (text) {
-    try {
-      body = JSON.parse(text);
-    } catch {
-      body = text;
+  let body: any = null;
+  try {
+    body = text ? JSON.parse(text) : null;
+  } catch {
+    body = null;
+  }
+  if (!opts.raw) {
+    const isHtml = /^\s*</.test(text);
+    if (isHtml || (text && body === null && text.trim() !== 'null')) {
+      const vi = typeof localStorage !== 'undefined' && localStorage.getItem('copanel_lang') === 'vi';
+      const message = vi
+        ? `Máy chủ hoặc proxy trả về phản hồi không hợp lệ (HTTP ${res.status}). Yêu cầu có thể đã bị tường lửa chặn. Hãy thử tải lại trang.`
+        : `The server or a proxy returned an unexpected response (HTTP ${res.status}). A firewall may have blocked the request. Try reloading the page.`;
+      throw new PlatformError('INVALID_RESPONSE', message, res.status);
     }
   }
 

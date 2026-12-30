@@ -5,6 +5,8 @@ Includes full system access for SuperAdmins and isolated sandbox for regular Use
 """
 import os
 import json
+import base64
+import binascii
 import shutil
 import asyncio
 import fnmatch
@@ -14,8 +16,8 @@ import stat
 import time
 from pathlib import Path
 from typing import List, Dict, Any, Optional
-from fastapi import APIRouter, HTTPException, Query, Depends
-from pydantic import BaseModel
+from fastapi import APIRouter, HTTPException, Query, Depends, Request
+from pydantic import BaseModel, Field
 from modules.auth.router import get_current_user
 from modules.file_manager import recycle
 from core.auth import require_module
@@ -246,7 +248,9 @@ class MoveRequest(BaseModel):
 
 class WriteFileRequest(BaseModel):
     path: str
-    content: str
+    content: str = ""
+    # Base64 avoids proxy/WAF false positives when saving legitimate PHP or other code.
+    content_b64: Optional[str] = None
 
 
 class BookmarkEntry(BaseModel):
@@ -473,6 +477,19 @@ async def write_file_content(req: WriteFileRequest, user: Dict[str, Any] = Depen
     """Write content to a file."""
     try:
         target_path = check_safe_path(req.path, user)
+        fields = getattr(req, "model_fields_set", None)
+        if fields is None:
+            fields = getattr(req, "__fields_set__", set())
+        if req.content_b64 is not None:
+            try:
+                req = WriteFileRequest(
+                    path=req.path,
+                    content=base64.b64decode(req.content_b64, validate=True).decode("utf-8"),
+                )
+            except (binascii.Error, ValueError, UnicodeDecodeError):
+                raise HTTPException(status_code=400, detail="Invalid encoded file content.")
+        elif "content" not in fields:
+            raise HTTPException(status_code=422, detail="File content is required.")
         if _restricted(user):
             safe_fs.write_bytes(target_path, req.content.encode("utf-8"), owner_for(target_path, user))
         else:
@@ -1051,11 +1068,12 @@ def _inherit_site_owner(paths: List[str]) -> None:
 
 @router.post("/upload")
 async def upload_file(
-    path: str = Query(...),
+    path: Optional[str] = Query(None),
     file: UploadFile = File(...),
     on_conflict: Optional[str] = None,
     relative_path: Optional[str] = None,
-    user: Dict[str, Any] = Depends(get_current_user)
+    user: Dict[str, Any] = Depends(get_current_user),
+    request: Request = None,
 ) -> Dict[str, Any]:
     """Upload a file to the target directory.
 
@@ -1068,6 +1086,14 @@ async def upload_file(
     ``skip``, ``rename`` (``name (1).ext``) or ``error`` (409).
     """
     try:
+        if request is not None and (path is None or relative_path is None):
+            form = await request.form()
+            if path is None and isinstance(form.get("path"), str):
+                path = form.get("path")
+            if relative_path is None and isinstance(form.get("relative_path"), str):
+                relative_path = form.get("relative_path")
+        if path is None:
+            raise HTTPException(status_code=422, detail="Upload path is required.")
         policy = _conflict_policy(on_conflict, "overwrite")
         target_dir = check_safe_path(path, user)
         if not os.path.isdir(target_dir):
@@ -1599,3 +1625,49 @@ async def delete_trash(req: TrashIdsRequest, user: Dict[str, Any] = Depends(get_
 async def empty_trash(user: Dict[str, Any] = Depends(get_current_user)) -> Dict[str, Any]:
     """Permanently delete every recycle bin item visible to the current user."""
     return await _run_bin(_delete_bin_items, None, user)
+
+# ---- POST variants: keep file paths out of URLs, where proxies and WAFs may
+# block names such as wp-config.php or .env. GET endpoints remain for older clients.
+
+class FilePathRequest(BaseModel):
+    path: str
+
+
+class FileListRequest(BaseModel):
+    path: Optional[str] = None
+    must_exist: bool = False
+
+
+class FileSearchRequest(BaseModel):
+    path: Optional[str] = None
+    q: str = Field(default="", max_length=SEARCH_MAX_QUERY_LEN)
+    recursive: bool = True
+    max_results: Optional[int] = None
+    max_depth: Optional[int] = None
+
+
+@router.post("/list")
+async def list_directory_post(req: FileListRequest, user: Dict[str, Any] = Depends(get_current_user)):
+    return await list_directory(path=req.path, must_exist=req.must_exist, user=user)
+
+
+@router.post("/read")
+async def read_file_post(req: FilePathRequest, user: Dict[str, Any] = Depends(get_current_user)):
+    return await read_file(path=req.path, user=user)
+
+
+@router.post("/download")
+async def download_file_post(req: FilePathRequest, user: Dict[str, Any] = Depends(get_current_user)):
+    return await download_file(path=req.path, user=user)
+
+
+@router.post("/search")
+async def search_files_post(req: FileSearchRequest, user: Dict[str, Any] = Depends(get_current_user)):
+    return await search_files(
+        path=req.path,
+        q=req.q,
+        recursive=req.recursive,
+        max_results=req.max_results,
+        max_depth=req.max_depth,
+        user=user,
+    )

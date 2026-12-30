@@ -6,6 +6,13 @@ All notable changes to CoPanel are documented in this file.
 
 ### English
 
+**CoPanel 1.1.27: Site Wizard credentials shown once, readable upgrade modal, File Manager works behind firewalls**
+
+- **Site Wizard 1.0.4.** The result screen shows the database password and the generated WordPress admin password once, only to the user who ran the job, with copy buttons that also work over plain HTTP. Credentials are kept in memory for at most 15 minutes and removed after the first view. Job history and logs remain redacted.
+- **File Manager 1.0.23.** Listing, reading, previewing, downloading, searching and uploading send file paths in the request body, so files such as `wp-config.php` and `.env` can be opened when Cloudflare or another firewall blocks those names in URLs. Saving edited files also avoids firewall false positives on PHP content. Older GET endpoints remain available. If the server or a proxy returns an unexpected response, the panel shows a readable error instead of a JSON parsing error.
+- **Panel Update.** The upgrade dialog has better contrast in the light theme; the dark theme is unchanged. Install logs and release notes no longer show raw terminal color codes.
+- `frontend/prebuilt/dist.tar.gz` is rebuilt from this release's frontend source.
+
 **CoPanel 1.1.26: Cron Manager edit/run history, database with dedicated user, website backup/PHP limits/permissions, File Manager recycle bin**
 
 - **Cron Manager 1.0.10.** Edit an existing job, run a job now, see the next run time, and view the last runs (exit code, duration, output) of each job. Managed jobs run through `/opt/copanel/config/cron_runner.py`, which applies the same backslash rules as Debian cron, does not stay alive for background children, and records each run. Cron Manager, Backup Manager 1.2.17 and SSL Manager 1.1.6 share one crontab lock and read/write the crontab byte-exact, so they no longer overwrite each other's entries. `scripts/uninstall.sh` restores converted jobs to plain crontab lines before removing CoPanel.
@@ -233,6 +240,12 @@ All notable changes to CoPanel are documented in this file.
 - Project list status uses a single `docker ps` instead of N× `compose ps`.
 
 ### Tiếng Việt (tóm tắt)
+
+- CoPanel 1.1.27:
+  - Site Wizard 1.0.4: màn hình kết quả hiển thị mật khẩu database và mật khẩu quản trị WordPress được tạo tự động một lần, chỉ cho người đã chạy tác vụ. Nút sao chép hoạt động cả trên HTTP thường. Mật khẩu chỉ lưu trong bộ nhớ tối đa 15 phút và bị xoá sau lần xem đầu tiên. Lịch sử tác vụ và nhật ký vẫn ẩn mật khẩu.
+  - File Manager 1.0.23: liệt kê, đọc, xem trước, tải xuống, tìm kiếm và tải lên đều gửi đường dẫn file trong nội dung yêu cầu, nên vẫn mở được các file như `wp-config.php` và `.env` khi Cloudflare hoặc tường lửa khác chặn các tên này trong URL. Việc lưu file cũng tránh bị tường lửa chặn nhầm do chứa mã PHP. Các endpoint GET cũ vẫn được giữ lại. Khi máy chủ hoặc proxy trả về phản hồi không hợp lệ, panel hiện thông báo lỗi dễ hiểu thay cho lỗi phân tích JSON.
+  - Cập nhật Panel: cửa sổ nâng cấp có độ tương phản tốt hơn ở giao diện sáng; giao diện tối giữ nguyên. Nhật ký cài đặt và ghi chú phiên bản không còn hiện mã màu của terminal.
+  - `frontend/prebuilt/dist.tar.gz` được build lại từ source frontend của bản này.
 
 - CoPanel 1.1.26:
   - Cron Manager 1.0.10: sửa job đã có, chạy ngay, xem lần chạy kế tiếp và lịch sử các lần chạy (mã thoát, thời gian, output). Job do CoPanel quản lý chạy qua `/opt/copanel/config/cron_runner.py`. Cron Manager, Backup Manager 1.2.17 và SSL Manager 1.1.6 dùng chung một khoá crontab nên không còn ghi đè lẫn nhau. `scripts/uninstall.sh` trả các job đã chuyển đổi về dòng crontab thường trước khi gỡ CoPanel.
