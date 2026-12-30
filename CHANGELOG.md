@@ -6,6 +6,10 @@ All notable changes to CoPanel are documented in this file.
 
 ### English
 
+**CoPanel 1.1.28: Site Wizard version corrected to prevent an App Store downgrade**
+
+- **Site Wizard 1.2.1.** The version is now higher than the 1.2.0 package in the App Store, which contains older code. The App Store no longer offers that package as an update to the Site Wizard included with CoPanel. The module's functionality is unchanged. A regression test checks that every core module is at least as new as its App Store version.
+
 **CoPanel 1.1.27: Site Wizard credentials shown once, readable upgrade modal, File Manager works behind firewalls**
 
 - **Site Wizard 1.0.4.** The result screen shows the database password and the generated WordPress admin password once, only to the user who ran the job, with copy buttons that also work over plain HTTP. Credentials are kept in memory for at most 15 minutes and removed after the first view. Job history and logs remain redacted.
@@ -240,6 +244,9 @@ All notable changes to CoPanel are documented in this file.
 - Project list status uses a single `docker ps` instead of N× `compose ps`.
 
 ### Tiếng Việt (tóm tắt)
+
+- CoPanel 1.1.28:
+  - Site Wizard 1.2.1: số phiên bản hiện cao hơn gói 1.2.0 trên App Store, là gói chứa mã cũ. App Store không còn đề xuất gói đó như một bản cập nhật cho Site Wizard đi kèm CoPanel. Chức năng của module không thay đổi. Thêm kiểm thử để bảo đảm mọi module core có phiên bản không thấp hơn phiên bản trên App Store.
 
 - CoPanel 1.1.27:
   - Site Wizard 1.0.4: màn hình kết quả hiển thị mật khẩu database và mật khẩu quản trị WordPress được tạo tự động một lần, chỉ cho người đã chạy tác vụ. Nút sao chép hoạt động cả trên HTTP thường. Mật khẩu chỉ lưu trong bộ nhớ tối đa 15 phút và bị xoá sau lần xem đầu tiên. Lịch sử tác vụ và nhật ký vẫn ẩn mật khẩu.

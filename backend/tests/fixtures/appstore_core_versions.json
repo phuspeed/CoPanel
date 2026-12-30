@@ -1,0 +1,20 @@
+{
+  "source": "https://github.com/phuspeed/CoPanel-AppStore/blob/main/packages.json",
+  "core_modules": {
+    "appstore_manager": "1.0.41",
+    "backup_manager": "1.2.16",
+    "cron_manager": "1.0.9",
+    "database_manager": "1.1.1",
+    "dns_manager": "1.0.4",
+    "docker_manager": "1.0.20",
+    "file_manager": "1.0.21",
+    "firewall": "1.0.9",
+    "package_manager": "1.0.7",
+    "site_wizard": "1.2.0",
+    "ssl_manager": "1.1.5",
+    "system_cleaner": "1.0.5",
+    "system_monitor": "1.1.7",
+    "terminal": "1.0.9",
+    "web_manager": "1.3.6"
+  }
+}
