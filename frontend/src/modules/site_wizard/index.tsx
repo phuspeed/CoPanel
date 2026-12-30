@@ -9,6 +9,7 @@ import ModuleViewport from '../../core/shell/ModuleViewport';
 import ModuleSidebarLayout from '../../core/shell/ModuleSidebarLayout';
 import WindowModal from '../../core/shell/WindowModal';
 import WizardSidebar, { type WizardStep } from './components/WizardSidebar';
+import WizardCredentials from './components/WizardCredentials';
 import { cn } from '../../lib/utils';
 import * as Icons from 'lucide-react';
 import { api, jobsApi, useJob } from '../../core/platform';
@@ -294,6 +295,7 @@ export default function SiteWizard() {
     setConfirmOpen(false);
     try {
       const res = await api<{ job_id: string }>('/api/site_wizard/run', { method: 'POST', body: buildBody() });
+      setForm((s) => ({ ...s, database_password: '' }));
       setJobId(res.job_id);
       setSearchParams({ job: res.job_id });
     } catch (err: unknown) {
@@ -615,7 +617,7 @@ export default function SiteWizard() {
                 )}
               </>
             ) : (
-              <RunPanel job={job} isDark={isDark} onReset={resetWizard} pollWarning={pollWarning} />
+              <RunPanel job={job} isDark={isDark} vi={language === 'vi'} onReset={resetWizard} pollWarning={pollWarning} />
             )}
           </main>
 
@@ -717,11 +719,13 @@ function StackPill({
 function RunPanel({
   job,
   isDark,
+  vi,
   onReset,
   pollWarning,
 }: {
   job: ReturnType<typeof useJob>;
   isDark: boolean;
+  vi: boolean;
   onReset: () => void;
   pollWarning?: string | null;
 }) {
@@ -762,26 +766,7 @@ function RunPanel({
                 {job.result.site_url}
               </a>
             )}
-            {job.result.database && (
-              <>
-                <Row k="DB" v={job.result.database.name} isDark={isDark} />
-                <Row k="User" v={job.result.database.user} isDark={isDark} />
-                {job.result.database.password ? (
-                  <Row k="Password" v={job.result.database.password} isDark={isDark} mono />
-                ) : null}
-              </>
-            )}
-            {job.result.deployment?.admin_url && (
-              <a href={job.result.deployment.admin_url} target="_blank" rel="noreferrer" className="text-violet-500 text-sm font-semibold hover:underline block">
-                WordPress admin →
-              </a>
-            )}
-            {job.result.deployment?.admin_user && (
-              <>
-                <Row k="WP admin" v={job.result.deployment.admin_user} isDark={isDark} />
-                <Row k="WP password" v={job.result.deployment.admin_password} isDark={isDark} mono />
-              </>
-            )}
+            <WizardCredentials key={job.id} job={job} isDark={isDark} vi={vi} />
             {job.result.ssl && (
               <Row
                 k="SSL"

@@ -31,6 +31,7 @@ import {
   sortFiles,
 } from '../utils';
 import { toast } from '../../../core/platform';
+import { checkDownload, encodeFileContent, fileRequest, parseFileText, readFileJson } from '../requests';
 import { useAppShellContext } from '../../../core/hooks/useAppShellContext';
 import { useIsWindowedModule } from '../../../core/shell/WindowViewportContext';
 
@@ -104,27 +105,15 @@ export async function postJson(url: string, body: unknown): Promise<Record<strin
     headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
     body: JSON.stringify(body),
   });
-  let data: Record<string, unknown> = {};
-  try {
-    data = await res.json();
-  } catch {
-    /* non-JSON */
-  }
+  const data: Record<string, unknown> = await readFileJson(res);
   if (!res.ok) throw new Error(apiErrorMessage(data, `Request failed (${res.status})`));
   return data;
 }
 
 /** List a folder (used for conflict checks and the folder tree). */
 export async function listFolder(path: string): Promise<FileItem[]> {
-  const res = await fetch(`/api/file_manager/list?path=${encodeURIComponent(path)}&must_exist=1`, {
-    headers: getAuthHeader(),
-  });
-  let data: { files?: FileItem[] } = {};
-  try {
-    data = await res.json();
-  } catch {
-    /* ignore */
-  }
+  const res = await fileRequest('list', { path, must_exist: true });
+  const data: { files?: FileItem[] } = await readFileJson(res);
   if (!res.ok) throw new Error(apiErrorMessage(data, `List failed (${res.status})`));
   return data.files || [];
 }
@@ -283,16 +272,12 @@ export function useFileManager() {
       setLoading(true);
       setError(null);
       try {
-        const qs = new URLSearchParams();
-        if (path) qs.set('path', path);
-        if (opts.mustExist) qs.set('must_exist', '1');
-        const q = qs.toString();
-        const response = await fetch(`/api/file_manager/list${q ? `?${q}` : ''}`, { headers: getAuthHeader(), signal: ctrl.signal });
+        const response = await fileRequest('list', { ...(path ? { path } : {}), must_exist: !!opts.mustExist }, ctrl.signal);
         if (!response.ok) {
-          const data = await response.json();
+          const data = await readFileJson(response);
           throw new Error(apiErrorMessage(data, 'Failed to list directory'));
         }
-        const data = await response.json();
+        const data = await readFileJson(response);
         if (gen !== fetchGenRef.current) return;
         applyListing(data, recordHistory);
       } catch (err) {
@@ -355,14 +340,8 @@ export function useFileManager() {
       const gen = ++fetchGenRef.current;
       setLoading(true);
       try {
-        const url = `/api/file_manager/list?path=${encodeURIComponent(target)}&must_exist=1`;
-        const response = await fetch(url, { headers: getAuthHeader(), signal: ctrl.signal });
-        let data: { path?: string; files?: FileItem[]; detail?: unknown; is_dir?: boolean } = {};
-        try {
-          data = await response.json();
-        } catch {
-          /* non-JSON error body */
-        }
+        const response = await fileRequest('list', { path: target, must_exist: true }, ctrl.signal);
+        const data: { path?: string; files?: FileItem[]; detail?: unknown; is_dir?: boolean } = await readFileJson(response);
         if (gen !== fetchGenRef.current || ctrl.signal.aborted) return false;
         if (!response.ok || data.is_dir === false) {
           const title =
@@ -436,7 +415,7 @@ export function useFileManager() {
       }
       if (!res.ok) return;
       setBookmarkBackendMissing(false);
-      const data = (await res.json()) as { bookmarks?: BookmarkEntry[] };
+      const data = (await readFileJson(res)) as { bookmarks?: BookmarkEntry[] };
       setBookmarks(data.bookmarks || []);
     } catch {
       /* ignore */
@@ -467,7 +446,7 @@ export function useFileManager() {
       }
       if (!res.ok) throw new Error('Failed to save bookmarks');
       setBookmarkBackendMissing(false);
-      const data = (await res.json()) as { bookmarks?: BookmarkEntry[] };
+      const data = (await readFileJson(res)) as { bookmarks?: BookmarkEntry[] };
       setBookmarks(data.bookmarks ?? next);
     } catch (err) {
       notifyError(err);
@@ -603,14 +582,12 @@ export function useFileManager() {
 
   const handleEditFile = async (item: FileItem) => {
     try {
-      const res = await fetch(`/api/file_manager/read?path=${encodeURIComponent(item.path)}`, {
-        headers: getAuthHeader(),
-      });
+      const res = await fileRequest('read', { path: item.path });
       if (!res.ok) {
-        const data = await res.json();
+        const data = await readFileJson(res);
         throw new Error(apiErrorMessage(data, 'Could not read file'));
       }
-      const data = await res.json();
+      const data = await readFileJson(res);
       setEditingFile(item.path);
       setFileContent(data.content || '');
     } catch (err) {
@@ -621,7 +598,7 @@ export function useFileManager() {
   const handleSaveFile = async () => {
     if (!editingFile) return;
     try {
-      await postJson('/api/file_manager/write', { path: editingFile, content: fileContent });
+      await postJson('/api/file_manager/write', { path: editingFile, content_b64: encodeFileContent(fileContent) });
       setEditingFile(null);
       void reload();
     } catch (err) {
@@ -631,13 +608,8 @@ export function useFileManager() {
 
   const handleDownloadFile = async (item: FileItem) => {
     try {
-      const res = await fetch(`/api/file_manager/download?path=${encodeURIComponent(item.path)}`, {
-        headers: getAuthHeader(),
-      });
-      if (!res.ok) {
-        const data = await res.json();
-        throw new Error(apiErrorMessage(data, 'Download failed'));
-      }
+      const res = await fileRequest('download', { path: item.path });
+      await checkDownload(res, 'Download failed');
       const blob = await res.blob();
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -796,8 +768,9 @@ export function useFileManager() {
     new Promise<'done' | 'skipped'>((resolve, reject) => {
       const formData = new FormData();
       formData.append('file', task.file, task.file.name);
-      const params = new URLSearchParams({ path: task.destDir, on_conflict: task.policy });
-      if (task.relPath) params.set('relative_path', task.relPath);
+      const params = new URLSearchParams({ on_conflict: task.policy });
+      formData.append('path', task.destDir);
+      if (task.relPath) formData.append('relative_path', task.relPath);
       const xhr = new XMLHttpRequest();
       xhrsRef.current.set(task.id, xhr);
       xhr.open('POST', `/api/file_manager/upload?${params.toString()}`, true);
@@ -809,9 +782,10 @@ export function useFileManager() {
         xhrsRef.current.delete(task.id);
         let body: { status?: string } | null = null;
         try {
-          body = JSON.parse(xhr.responseText);
-        } catch {
-          /* non-JSON */
+          body = parseFileText(xhr.responseText, xhr.status);
+        } catch (err) {
+          reject(err);
+          return;
         }
         if (xhr.status >= 200 && xhr.status < 300) resolve(body?.status === 'skipped' ? 'skipped' : 'done');
         else reject(new Error(apiErrorMessage(body, `Upload failed (${xhr.status})`)));
@@ -1328,16 +1302,8 @@ export function useFileManager() {
     setSearchLoading(true);
     const timer = window.setTimeout(async () => {
       try {
-        const url =
-          `/api/file_manager/search?path=${encodeURIComponent(currentPath)}` +
-          `&q=${encodeURIComponent(q)}&recursive=true&max_results=200&max_depth=8`;
-        const res = await fetch(url, { headers: getAuthHeader(), signal: ctrl.signal });
-        let data: { results?: SearchHit[]; truncated?: boolean; detail?: unknown } = {};
-        try {
-          data = await res.json();
-        } catch {
-          /* ignore */
-        }
+        const res = await fileRequest('search', { path: currentPath, q, recursive: true, max_results: 200, max_depth: 8 }, ctrl.signal);
+        const data: { results?: SearchHit[]; truncated?: boolean; detail?: unknown } = await readFileJson(res);
         if (ctrl.signal.aborted) return;
         if (!res.ok) throw new Error(res.status === 404 ? tr.searchUnavailable : apiErrorMessage(data, tr.searchFailed));
         setSearchResults(data.results || []);

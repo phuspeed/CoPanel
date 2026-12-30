@@ -1,20 +1,9 @@
-import { apiErrorMessage, getAuthHeader } from './utils';
+import { checkDownload, fileRequest } from './requests';
 
 /** Fetch a file as a Blob through the authenticated download endpoint. */
 export async function fetchFileBlob(path: string, signal?: AbortSignal, forceType?: string): Promise<Blob> {
-  const res = await fetch(`/api/file_manager/download?path=${encodeURIComponent(path)}`, {
-    headers: getAuthHeader(),
-    signal,
-  });
-  if (!res.ok) {
-    let data: unknown = {};
-    try {
-      data = await res.json();
-    } catch {
-      /* ignore */
-    }
-    throw new Error(apiErrorMessage(data, `HTTP ${res.status}`));
-  }
+  const res = await fileRequest('download', { path }, signal);
+  await checkDownload(res);
   const blob = await res.blob();
   return forceType ? new Blob([blob], { type: forceType }) : blob;
 }

@@ -1,3 +1,4 @@
+import { readFileJson } from '../requests';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import * as Icons from 'lucide-react';
 import { cn } from '../../../lib/utils';
@@ -33,7 +34,7 @@ export default function TrashView({ fm }: { fm: FileManagerState }) {
     const gen = ++loadGen.current;
     try {
       const res = await fetch('/api/file_manager/trash', { headers: getAuthHeader() });
-      const data = await res.json().catch(() => ({}));
+      const data = await readFileJson(res);
       if (!res.ok) throw new Error(apiErrorMessage(data, `Request failed (${res.status})`));
       if (gen !== loadGen.current) return;
       const next: TrashItem[] = data.items || [];

@@ -6,7 +6,8 @@ unified Task Center (``core.jobs``) and the frontend wizard UI.
 """
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Response
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from core.api import ApiError, ok
@@ -17,6 +18,7 @@ from core import notifications
 
 from .logic import WizardRequest, get_preflight_status, run_wizard
 from .templates import TEMPLATES, resolve_wizard_defaults
+from . import credentials
 
 router = APIRouter()
 
@@ -91,7 +93,8 @@ def start_wizard(req: WizardCreateRequest, user: Dict[str, Any] = Depends(requir
 
     async def _handler(job, request: WizardRequest):
         try:
-            return await run_wizard(job, request)
+            result = await run_wizard(job, request)
+            return credentials.separate(job.id, user, result)
         except Exception as exc:
             notifications.notify(
                 f"Site provisioning failed for {request.domain}",
@@ -134,3 +137,26 @@ def start_wizard(req: WizardCreateRequest, user: Dict[str, Any] = Depends(requir
 def list_templates(user: Dict[str, Any] = Depends(require_module("site_wizard"))) -> Dict[str, Any]:
     """Return suggested templates for 1-click and custom wizard UI."""
     return ok(TEMPLATES)
+
+@router.post("/jobs/{job_id}/credentials")
+def claim_credentials(
+    job_id: str,
+    user: Dict[str, Any] = Depends(require_module("site_wizard")),
+) -> Response:
+    """Return this job's generated credentials once, only to the user who ran it."""
+    job = jobs.get(job_id)
+    if (
+        not job
+        or job.get("kind") != "site_wizard.run"
+        or not user.get("username")
+        or job.get("actor") != user.get("username")
+    ):
+        raise ApiError("NOT_FOUND", "Job not found.", http_status=404)
+    try:
+        values = credentials.claim(job_id, user)
+    except credentials.NotOwner:
+        raise ApiError("NOT_FOUND", "Job not found.", http_status=404)
+    return JSONResponse(
+        ok({"available": values is not None, "credentials": values or {}}),
+        headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
+    )

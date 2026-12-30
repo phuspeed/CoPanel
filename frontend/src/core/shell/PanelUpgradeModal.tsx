@@ -10,6 +10,7 @@
 import { useEffect, useRef } from 'react';
 import * as Icons from 'lucide-react';
 import type { PanelUpdateState } from '../hooks/usePanelUpdate';
+import { stripAnsi } from '../../lib/stripAnsi';
 
 export interface PanelUpgradeLabels {
   changelog: string;
@@ -54,9 +55,9 @@ export default function PanelUpgradeModal({ state, isDark, labels }: Props) {
         <div className={`flex items-start justify-between gap-3 border-b px-5 py-4 ${isDark ? 'border-slate-800' : 'border-slate-200'}`}>
           <div>
             <h3 className={`text-base font-bold ${isDark ? 'text-slate-100' : 'text-slate-900'}`}>{labels.upgradeTitle}</h3>
-            <p className={`mt-1 text-xs leading-relaxed ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>{labels.upgradeIntro}</p>
+            <p className={`mt-1 text-xs leading-relaxed ${isDark ? 'text-slate-400' : 'text-slate-700'}`}>{labels.upgradeIntro}</p>
             {info && (
-              <p className="mt-2 font-mono text-[0.6875rem] text-blue-400">
+              <p className={`mt-2 font-mono text-[0.6875rem] ${isDark ? 'text-blue-400' : 'text-blue-700'}`}>
                 {info.local_version}
                 {info.remote_version ? ` → ${info.remote_version}` : ''}
               </p>
@@ -66,7 +67,7 @@ export default function PanelUpgradeModal({ state, isDark, labels }: Props) {
             type="button"
             disabled={running}
             onClick={() => !running && onClose()}
-            className="shrink-0 text-slate-500 hover:text-slate-300 disabled:opacity-40"
+            className={`shrink-0 disabled:opacity-40 ${isDark ? 'text-slate-500 hover:text-slate-300' : 'text-slate-700 hover:text-slate-950'}`}
           >
             <Icons.X className="h-5 w-5" />
           </button>
@@ -74,18 +75,18 @@ export default function PanelUpgradeModal({ state, isDark, labels }: Props) {
 
         <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-5 py-4">
           {!info?.update_available && !running && !log && (
-            <p className={`text-xs ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>{labels.upToDate}</p>
+            <p className={`text-xs ${isDark ? 'text-slate-400' : 'text-slate-700'}`}>{labels.upToDate}</p>
           )}
           {info?.changelog ? (
             <div>
-              <div className={`mb-1 text-[0.625rem] font-bold uppercase tracking-wider ${isDark ? 'text-slate-500' : 'text-slate-500'}`}>
+              <div className={`mb-1 text-[0.625rem] font-bold uppercase tracking-wider ${isDark ? 'text-slate-500' : 'text-slate-700'}`}>
                 {labels.changelog}
               </div>
               <pre
-                className={`max-h-40 overflow-auto whitespace-pre-wrap rounded-xl border p-3 text-[0.6875rem] leading-relaxed ${isDark ? 'border-slate-800 bg-slate-950/50 text-slate-300' : 'border-slate-200 bg-slate-50 text-slate-700'
+                className={`max-h-40 overflow-auto whitespace-pre-wrap rounded-xl border p-3 text-[0.6875rem] leading-relaxed ${isDark ? 'border-slate-800 bg-slate-950/50 text-slate-300' : 'border-slate-300 bg-slate-50 text-slate-800'
                   }`}
               >
-                {info.changelog}
+                {stripAnsi(info.changelog)}
               </pre>
             </div>
           ) : null}
@@ -94,7 +95,7 @@ export default function PanelUpgradeModal({ state, isDark, labels }: Props) {
               href={info.release_url}
               target="_blank"
               rel="noreferrer"
-              className="inline-flex items-center gap-1 text-xs font-bold text-blue-500 hover:text-blue-400"
+              className={`inline-flex items-center gap-1 text-xs font-bold ${isDark ? 'text-blue-500 hover:text-blue-400' : 'text-blue-700 hover:text-blue-900'}`}
             >
               {labels.viewReleases}
               <Icons.ExternalLink className="h-3 w-3" />
@@ -102,7 +103,7 @@ export default function PanelUpgradeModal({ state, isDark, labels }: Props) {
           )}
 
           <div>
-            <div className={`mb-1 flex items-center justify-between text-[0.625rem] font-bold uppercase tracking-wider ${isDark ? 'text-slate-500' : 'text-slate-500'}`}>
+            <div className={`mb-1 flex items-center justify-between text-[0.625rem] font-bold uppercase tracking-wider ${isDark ? 'text-slate-500' : 'text-slate-700'}`}>
               <span>{labels.progress}</span>
               <span className="font-mono normal-case">{Math.round(progress)}%</span>
             </div>
@@ -115,22 +116,22 @@ export default function PanelUpgradeModal({ state, isDark, labels }: Props) {
           </div>
 
           <div>
-            <div className={`mb-1 text-[0.625rem] font-bold uppercase tracking-wider ${isDark ? 'text-slate-500' : 'text-slate-500'}`}>{labels.liveLog}</div>
+            <div className={`mb-1 text-[0.625rem] font-bold uppercase tracking-wider ${isDark ? 'text-slate-500' : 'text-slate-700'}`}>{labels.liveLog}</div>
             <pre
               ref={logRef}
-              className={`max-h-52 overflow-auto whitespace-pre-wrap rounded-xl border p-3 font-mono text-[0.625rem] leading-snug ${isDark ? 'border-slate-800 bg-black/40 text-green-400/90' : 'border-slate-200 bg-slate-900 text-green-200'
+              className={`max-h-52 overflow-auto whitespace-pre-wrap rounded-xl border p-3 font-mono text-[0.625rem] leading-snug ${isDark ? 'border-slate-800 bg-black/40 text-green-400/90' : 'border-slate-300 bg-slate-50 text-slate-900'
                 }`}
             >
-              {log || (running ? labels.upgradeRunning : '—')}
+              {stripAnsi(log) || (running ? labels.upgradeRunning : '—')}
             </pre>
           </div>
 
           {running && restarting && (
-            <p className="text-center text-xs font-bold text-amber-500">{labels.restarting}</p>
+            <p className={`text-center text-xs font-bold ${isDark ? 'text-amber-500' : 'text-amber-800'}`}>{labels.restarting}</p>
           )}
-          {success && <p className="text-center text-xs font-bold text-emerald-500">{labels.upgradeDone}</p>}
+          {success && <p className={`text-center text-xs font-bold ${isDark ? 'text-emerald-500' : 'text-emerald-800'}`}>{labels.upgradeDone}</p>}
           {!success && failed && !running && (
-            <p className="text-center text-xs font-bold text-red-400">{labels.upgradeFailed}</p>
+            <p className={`text-center text-xs font-bold ${isDark ? 'text-red-400' : 'text-red-700'}`}>{labels.upgradeFailed}</p>
           )}
         </div>
 
@@ -139,7 +140,7 @@ export default function PanelUpgradeModal({ state, isDark, labels }: Props) {
             type="button"
             disabled={running || checking}
             onClick={() => void checkNow(true)}
-            className={`mr-auto inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold transition-all ${isDark ? 'bg-slate-800 text-slate-300 hover:bg-slate-700' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+            className={`mr-auto inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold transition-all ${isDark ? 'bg-slate-800 text-slate-300 hover:bg-slate-700' : 'bg-slate-100 text-slate-800 hover:bg-slate-200'
               } disabled:opacity-50`}
           >
             <Icons.RefreshCw className={`h-3.5 w-3.5 ${checking ? 'animate-spin' : ''}`} />
@@ -149,7 +150,7 @@ export default function PanelUpgradeModal({ state, isDark, labels }: Props) {
             type="button"
             disabled={running}
             onClick={() => onClose()}
-            className={`rounded-xl px-4 py-2 text-xs font-bold transition-all ${isDark ? 'bg-slate-800 text-slate-300 hover:bg-slate-700' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+            className={`rounded-xl px-4 py-2 text-xs font-bold transition-all ${isDark ? 'bg-slate-800 text-slate-300 hover:bg-slate-700' : 'bg-slate-100 text-slate-800 hover:bg-slate-200'
               } disabled:opacity-50`}
           >
             {labels.close}
@@ -158,7 +159,7 @@ export default function PanelUpgradeModal({ state, isDark, labels }: Props) {
             type="button"
             disabled={running || success || !info?.update_available}
             onClick={runUpgrade}
-            className="rounded-xl bg-blue-600 px-4 py-2 text-xs font-bold text-white transition-all hover:bg-blue-500 disabled:opacity-50"
+            className={`rounded-xl px-4 py-2 text-xs font-bold text-white transition-all ${isDark ? 'bg-blue-600 hover:bg-blue-500 disabled:opacity-50' : ((running || success || !info?.update_available) ? '!bg-slate-200 !text-slate-700' : 'bg-blue-700 hover:bg-blue-800')}`}
           >
             {labels.startUpgrade}
           </button>
