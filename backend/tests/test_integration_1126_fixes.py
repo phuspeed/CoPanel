@@ -267,7 +267,7 @@ def test_fix_permissions_preserves_shebang_exec_bits_only(tmp_path):
 
 def test_site_wizard_version_bumped():
     ver = (REPO / "backend" / "modules" / "site_wizard" / "version.txt").read_text(encoding="utf-8").strip()
-    assert ver == "1.0.4"
+    assert ver == "1.2.1"
 
 
 def test_cron_review_finding1_debian_backslash_collapse():

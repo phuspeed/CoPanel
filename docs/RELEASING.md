@@ -35,6 +35,17 @@ The private key is never committed. Keep it offline, with a backup.
 Publish the release **before** telling users to update. A panel on 1.1.14 or older
 runs the `install.sh` from `main`. That script installs the latest signed release.
 
+## Updating the App Store version snapshot
+
+Before a release, refresh the offline App Store core-version snapshot. The normal
+test suite uses only the committed snapshot and does not need network access:
+
+    gh api repos/phuspeed/CoPanel-AppStore/contents/packages.json -H "Accept: application/vnd.github.raw" > /tmp/copanel-packages.json
+    python backend/tests/test_core_module_appstore_versions.py /tmp/copanel-packages.json
+
+Raise any core module version that is lower than its App Store version, and commit
+the updated backend/tests/fixtures/appstore_core_versions.json with the release.
+
 ## How installs verify
 
 - **Panel Update (1.1.15+)**
