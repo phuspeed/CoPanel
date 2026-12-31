@@ -156,7 +156,7 @@ def test_promote_staging_restores_extensions_before_prev_removed():
 
 def test_nginx_extensions_no_cache_headers():
     text = NGINX_CONF.read_text(encoding="utf-8")
-    start = text.index("location /extensions/")
+    start = text.index("location ^~ /extensions/") if "location ^~ /extensions/" in text else text.index("location /extensions/")
     end = text.index("location / {", start)
     block = text[start:end]
     assert "no-cache" in block
