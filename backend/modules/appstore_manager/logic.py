@@ -1204,6 +1204,33 @@ def _install_frontend_extension(
         log_lines.append(f"✓ Extension installed to dist/extensions/{pkg_id}/ (no npm build).")
 
 
+
+def _check_served_extension_version(pkg_id: str, version: str, frontend_dir: Path, log_lines: list) -> None:
+    """Warn when the bundle nginx serves is not the version just installed."""
+    served = frontend_dir / "dist" / "extensions" / pkg_id / "manifest.json"
+    if not served.is_file():
+        log_lines.append(f"⚠️ «{pkg_id}» — served extension manifest is missing at {served}")
+        return
+    try:
+        served_version = str(json.loads(served.read_text(encoding="utf-8")).get("version") or "")
+    except Exception as exc:
+        log_lines.append(f"⚠️ «{pkg_id}» — could not read served extension manifest: {exc}")
+        return
+    backend_version = ""
+    vf = _backend_module_dir(pkg_id) / "version.txt"
+    if vf.is_file():
+        backend_version = vf.read_text(encoding="utf-8").strip()
+    if served_version and version and served_version != str(version):
+        log_lines.append(
+            f"⚠️ «{pkg_id}» — served UI version {served_version} != installed package {version} ({served})"
+        )
+    elif backend_version and served_version and backend_version != served_version:
+        log_lines.append(
+            f"⚠️ «{pkg_id}» — served UI version {served_version} != backend version {backend_version}"
+        )
+    else:
+        log_lines.append(f"✓ «{pkg_id}» — served UI version {served_version or '?'} matches installed {version}")
+
 def _install_frontend_prebuilt(
     pkg_id: str,
     src_bundle: Path,
@@ -2340,6 +2367,12 @@ def _install_package_files(
             if hint:
                 task["logs"].append(hint)
             return result
+
+        if install_mode in ("prebuilt", "extension"):
+            try:
+                _check_served_extension_version(pkg_id, version, frontend_cwd, task["logs"])
+            except Exception as exc:
+                task["logs"].append(f"⚠️ «{pkg_id}» — served version check failed: {exc}")
 
         result.update({
             "ok": True,

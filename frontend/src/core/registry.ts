@@ -248,7 +248,9 @@ class ModuleRegistry {
             console.warn(`Extension ${entry.id} manifest missing name or path`);
             continue;
           }
-          const mod = await import(/* @vite-ignore */ moduleUrl);
+          const version = encodeURIComponent(String(manifest.version || ''));
+          const bust = version ? `${moduleUrl}${moduleUrl.includes('?') ? '&' : '?'}v=${version}` : moduleUrl;
+          const mod = await import(/* @vite-ignore */ bust);
           const component = mod.default || mod;
           if (typeof component !== 'function' && typeof component !== 'object') {
             console.warn(`Extension ${entry.id} has no default export`);

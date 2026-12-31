@@ -3674,6 +3674,8 @@ server {
         root /opt/copanel/frontend/dist;
         try_files $uri $uri/ /index.html;
         add_header Cache-Control "no-cache, no-store, must-revalidate" always;
+        add_header CDN-Cache-Control "no-store" always;
+        add_header Cloudflare-CDN-Cache-Control "no-store" always;
     }
     
     # BEGIN COPANEL PHPMYADMIN
