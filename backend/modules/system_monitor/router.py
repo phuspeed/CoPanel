@@ -1,18 +1,25 @@
 """
 System Monitor Module Router
-Provides FastAPI endpoints for system monitoring, processes, and PM2 management.
+Provides FastAPI endpoints for system monitoring, processes, connections, systemd services, and PM2 management.
 """
 from __future__ import annotations
 
 from typing import Any, Dict
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from core.audit import record_audit
 from core.auth import require_admin, require_module
 
-from .logic import PM2_ALLOWED_ACTIONS, SystemMonitor, validate_pm2_target
+from .logic import (
+    PM2_ALLOWED_ACTIONS,
+    SERVICE_ALLOWED_ACTIONS,
+    SystemMonitor,
+    group_processes,
+    validate_pm2_target,
+    validate_service_unit,
+)
 
 router = APIRouter()
 
@@ -22,11 +29,29 @@ class ProcessSignalBody(BaseModel):
 
 
 @router.get("/stats")
-async def get_all_stats(_user: Dict[str, Any] = Depends(require_module("system_monitor"))) -> Dict[str, Any]:
+async def get_all_stats(
+    include_pm2: bool = Query(default=True),
+    include_processes: bool = Query(default=True),
+    _user: Dict[str, Any] = Depends(require_module("system_monitor")),
+) -> Dict[str, Any]:
     """Get all system statistics."""
     try:
-        stats = SystemMonitor.get_all_stats()
+        stats = SystemMonitor.get_all_stats(
+            include_pm2=include_pm2,
+            include_processes=include_processes,
+        )
         return {"status": "success", "data": stats}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/server-info")
+async def get_server_info(
+    _user: Dict[str, Any] = Depends(require_module("system_monitor")),
+) -> Dict[str, Any]:
+    """Get cached hardware, OS, disk mount, and network interface info for 'This server' panel."""
+    try:
+        return {"status": "success", "data": SystemMonitor.get_server_info()}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -102,10 +127,16 @@ async def get_system(_user: Dict[str, Any] = Depends(require_module("system_moni
 
 
 @router.get("/processes")
-async def get_top_processes(_user: Dict[str, Any] = Depends(require_module("system_monitor"))) -> Dict[str, Any]:
-    """Get top CPU/Memory processes."""
+async def get_top_processes(
+    grouped: bool = Query(default=False),
+    limit: int = Query(default=200, ge=1, le=500),
+    _user: Dict[str, Any] = Depends(require_module("system_monitor")),
+) -> Dict[str, Any]:
+    """Get processes (flat list by default, or grouped by application when grouped=true)."""
     try:
-        procs = SystemMonitor.get_top_processes()
+        procs = SystemMonitor.get_top_processes(limit=limit)
+        if grouped:
+            return {"status": "success", "data": group_processes(procs)}
         return {"status": "success", "data": procs}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -154,6 +185,68 @@ async def signal_process(
     return {
         "status": "success",
         "message": f"Sent {sig_label} to PID {pid}",
+    }
+
+
+@router.get("/connections")
+async def get_connections(
+    listening_only: bool = Query(default=False),
+    _user: Dict[str, Any] = Depends(require_module("system_monitor")),
+) -> Dict[str, Any]:
+    """Get listening ports and active TCP/UDP connections with owning process info."""
+    try:
+        data = SystemMonitor.get_connections(listening_only=listening_only)
+        return {"status": "success", "data": data}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/services")
+async def get_services(
+    _user: Dict[str, Any] = Depends(require_module("system_monitor")),
+) -> Dict[str, Any]:
+    """Get systemd services list (gracefully reports unavailable on non-systemd hosts)."""
+    try:
+        data = SystemMonitor.get_services()
+        return {"status": "success", "data": data}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/services/{unit}/{action}")
+async def action_service(
+    unit: str,
+    action: str,
+    user: Dict[str, Any] = Depends(require_admin),
+) -> Dict[str, Any]:
+    """Start, stop, restart, enable, or disable a systemd service. Superadmin only."""
+    if action not in SERVICE_ALLOWED_ACTIONS:
+        raise HTTPException(status_code=400, detail="Invalid service action.")
+    normalized = validate_service_unit(unit)
+    if not normalized:
+        raise HTTPException(status_code=400, detail="Invalid systemd service unit name.")
+
+    ok, code, detail = SystemMonitor.manage_service(normalized, action)
+    if not ok:
+        if code == "protected_unit":
+            raise HTTPException(status_code=400, detail=detail or "Protected critical service.")
+        if code == "systemd_unavailable":
+            raise HTTPException(status_code=503, detail=detail or "systemd is not available on this host.")
+        if code == "timeout":
+            raise HTTPException(status_code=504, detail=detail or "Service action timed out.")
+        raise HTTPException(status_code=400, detail=detail or f"Could not {action} {normalized}.")
+
+    record_audit(
+        "service.action",
+        module="system_monitor",
+        target=normalized,
+        actor=user.get("username"),
+        actor_id=user.get("id"),
+        meta={"action": action},
+    )
+    return {
+        "status": "success",
+        "message": f"Successfully ran {action} on {normalized}",
     }
 
 
