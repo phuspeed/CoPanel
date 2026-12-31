@@ -6,6 +6,13 @@ All notable changes to CoPanel are documented in this file.
 
 ### English
 
+**CoPanel 1.1.29: redesigned System Monitor**
+
+- **System Monitor 1.2.0.** The module has a redesigned interface with CPU, memory, disk, network and load average cards. Live sparklines are kept only in the browser and no resource history is stored on the server.
+- **Processes.** View processes grouped by app or as a flat list, search and sort them, and select multiple processes to stop or kill through the existing protected action.
+- **Connections and services.** Connections lists network connections and ports, with a filter for listening ports and links to the owning process. Services lists systemd services and lets administrators manage them; critical units such as SSH, CoPanel and systemd internals are protected.
+- **Server information and status bar.** A collapsible panel shows information about the server. The status bar shows process and thread counts and lets users choose the refresh interval or pause updates.
+
 **CoPanel 1.1.28: Site Wizard version corrected to prevent an App Store downgrade**
 
 - **Site Wizard 1.2.1.** The version is now higher than the 1.2.0 package in the App Store, which contains older code. The App Store no longer offers that package as an update to the Site Wizard included with CoPanel. The module's functionality is unchanged. A regression test checks that every core module is at least as new as its App Store version.
@@ -244,6 +251,12 @@ All notable changes to CoPanel are documented in this file.
 - Project list status uses a single `docker ps` instead of N× `compose ps`.
 
 ### Tiếng Việt (tóm tắt)
+
+- CoPanel 1.1.29:
+  - System Monitor 1.2.0: thiết kế lại giao diện với các thẻ CPU, bộ nhớ, ổ đĩa, mạng và tải hệ thống. Biểu đồ trực tiếp chỉ được lưu trong trình duyệt, máy chủ không lưu lịch sử tài nguyên.
+  - Tiến trình: xem theo nhóm ứng dụng hoặc danh sách phẳng, tìm kiếm, sắp xếp và chọn nhiều tiến trình để dừng hoặc tắt thông qua cơ chế bảo vệ hiện có.
+  - Kết nối và dịch vụ: mục Kết nối hiển thị các kết nối mạng và cổng, lọc được cổng đang lắng nghe và chuyển đến tiến trình tương ứng. Mục Dịch vụ liệt kê và quản lý dịch vụ systemd; các dịch vụ quan trọng như SSH, CoPanel và dịch vụ nội bộ của systemd được bảo vệ.
+  - Thông tin máy chủ và thanh trạng thái: bảng thông tin máy chủ có thể thu gọn. Thanh trạng thái hiển thị số tiến trình và số luồng, cho phép chọn chu kỳ làm mới hoặc tạm dừng cập nhật.
 
 - CoPanel 1.1.28:
   - Site Wizard 1.2.1: số phiên bản hiện cao hơn gói 1.2.0 trên App Store, là gói chứa mã cũ. App Store không còn đề xuất gói đó như một bản cập nhật cho Site Wizard đi kèm CoPanel. Chức năng của module không thay đổi. Thêm kiểm thử để bảo đảm mọi module core có phiên bản không thấp hơn phiên bản trên App Store.
