@@ -175,7 +175,7 @@ export function MetricCard({
         ) : null}
       </div>
 
-      <div className="flex items-end justify-between gap-2 min-w-0">
+      <div className="flex min-w-0 items-center justify-between gap-1">
         <div className="min-w-0">
           <div className="flex items-baseline gap-1 min-w-0">
             <span
@@ -197,18 +197,19 @@ export function MetricCard({
               </span>
             ) : null}
           </div>
-          <p
-            className={cn(
-              'mt-1.5 truncate text-[0.6875rem] tabular-nums',
-              isDark ? 'text-slate-400' : 'text-slate-500',
-            )}
-            title={secondary}
-          >
-            {secondary}
-          </p>
+
         </div>
         <MiniSparkline data={data} color={sparkColor} fixedMax={fixedMax} />
       </div>
+      <p
+        className={cn(
+          'break-words text-[0.6875rem] leading-snug tabular-nums',
+          isDark ? 'text-slate-400' : 'text-slate-500',
+        )}
+        title={secondary}
+      >
+        {secondary}
+      </p>
     </div>
   );
 }
@@ -287,7 +288,7 @@ export function ThisServerPanel({
         ) : null}
       </div>
 
-      <div className="flex-1 space-y-4 overflow-y-auto px-3.5 py-3 text-xs">
+      <div className="flex-1 space-y-3 overflow-y-auto px-3 py-3 text-xs">
         {/* OS & Kernel */}
         {sectionRow(
           <Icons.Monitor className="h-3.5 w-3.5 text-sky-500" />,

@@ -18,8 +18,6 @@ import {
   chromeNavItem,
   chromePanel,
   chromeSidebar,
-  chromeSidebarHeader,
-  chromeSidebarIconBox,
   chromeSidebarNav,
   chromeSidebarSubtitle,
   chromeSidebarTitle,
@@ -144,12 +142,41 @@ export default function SystemMonitorDashboard() {
     return () => clearTimeout(t);
   }, [toast]);
 
-  // Responsive listener
+  // Measure the module itself: desktop windows can be much narrower than the screen.
+  const rootRef = useRef<HTMLDivElement>(null);
+  const [moduleWidth, setModuleWidth] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1200,
+  );
   useEffect(() => {
-    const onResize = () => setIsNarrow(window.innerWidth < 1024);
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
+    const el = rootRef.current;
+    if (!el) return;
+    const update = () => {
+      const width = el.getBoundingClientRect().width;
+      if (width > 0) {
+        setModuleWidth(width);
+        setIsNarrow(width < 900 || window.innerWidth < 1024);
+      }
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(el);
+    window.addEventListener('resize', update);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', update);
+    };
   }, []);
+  const isMobile = moduleWidth < 600;
+  const serverAsideOpen = showServerPanel && !isNarrow;
+  const tableWidth = moduleWidth - (isMobile ? 16 : isNarrow && window.innerWidth < 768 ? 24 : (moduleWidth >= 1400 ? 200 : 184) + 32) - (serverAsideOpen ? 252 : 0);
+  const showUserCol = tableWidth >= 800;
+  const showThreadsCol = tableWidth >= 900;
+  const showStateCol = tableWidth >= 640;
+  const showPidCol = !isMobile;
+  const userColClass = showUserCol ? 'table-cell' : 'hidden';
+  const threadsColClass = showThreadsCol ? 'table-cell' : 'hidden';
+  const stateColClass = showStateCol ? 'table-cell' : 'hidden';
+  const pidColClass = showPidCol ? 'table-cell' : 'hidden';
 
   // Ctrl+F shortcut to focus module search
   useEffect(() => {
@@ -659,15 +686,12 @@ export default function SystemMonitorDashboard() {
   ];
 
   const sidebar = (
-    <aside className={chromeSidebar(isDark, 'sm')}>
-      <div className={chromeSidebarHeader(isDark)}>
-        <div className="flex items-center gap-2.5">
-          <div className={chromeSidebarIconBox(isDark)}>
-            <Icons.Activity className={cn('h-4 w-4', isDark ? 'text-sky-400' : 'text-sky-600')} />
-          </div>
+    <aside className={chromeSidebar(isDark, 'sm')} style={window.innerWidth >= 768 || !isNarrow ? { width: moduleWidth >= 1400 ? 200 : 184 } : undefined}>
+      <div className={cn('border-b px-3 py-3', isDark ? 'border-slate-800' : 'border-slate-200')}>
+        <div className="flex flex-col items-start gap-1.5">
           <div className="min-w-0">
-            <h2 className={chromeSidebarTitle(isDark)}>{tr.moduleTitle}</h2>
-            <p className={chromeSidebarSubtitle(isDark)}>{tr.moduleSubtitle}</p>
+            <h2 title={tr.moduleTitle} className={cn(chromeSidebarTitle(isDark), 'whitespace-normal break-words')}>{tr.moduleTitle}</h2>
+            <p className={cn(chromeSidebarSubtitle(isDark), 'mt-0.5 line-clamp-none')}>{tr.moduleSubtitle}</p>
           </div>
         </div>
       </div>
@@ -681,12 +705,13 @@ export default function SystemMonitorDashboard() {
               key={item.id}
               type="button"
               onClick={() => setActiveTab(item.id)}
-              className={chromeNavItem(isDark, active, 'sky')}
+              title={item.id === 'connections' ? tr.connectionsFull : item.label}
+              className={cn(chromeNavItem(isDark, active, 'sky'), 'gap-1.5 px-1.5 text-xs')}
             >
               <IconComp className={chromeNavIcon(isDark, active, 'sky')} />
-              <span className="flex-1 truncate font-medium">{item.label}</span>
+              <span className="min-w-0 flex-1 whitespace-normal break-words font-medium leading-snug">{item.label}</span>
               {item.badge !== undefined ? (
-                <span className={chromeNavBadge(isDark, active, 'sky')}>{item.badge}</span>
+                <span className={cn(chromeNavBadge(isDark, active, 'sky'), 'shrink-0')}>{item.badge}</span>
               ) : null}
             </button>
           );
@@ -711,7 +736,7 @@ export default function SystemMonitorDashboard() {
     return (
       <th
         className={cn(
-          'select-none whitespace-nowrap px-2.5 py-2 text-[0.6875rem] font-semibold uppercase tracking-wide',
+          'select-none overflow-hidden whitespace-nowrap px-1.5 py-2 text-[0.6875rem] font-semibold',
           align === 'right' ? 'text-right' : 'text-left',
           isDark ? 'text-slate-400' : 'text-slate-500',
           className,
@@ -784,17 +809,17 @@ export default function SystemMonitorDashboard() {
 
   return (
     <ModuleViewport>
-      <div className={cn('flex h-full min-h-0 flex-1 flex-col overflow-hidden', chromeContentBg(isDark))}>
+      <div ref={rootRef} className={cn('flex w-full min-w-0 flex-1 flex-col overflow-hidden', isMobile ? 'h-[calc(100dvh-115px)] min-h-[480px] flex-none' : 'h-full min-h-0', chromeContentBg(isDark))}>
         <ModuleSidebarLayout isDark={isDark} sidebar={sidebar} mobileTitle={activeTitle}>
           {/* Top Header Bar */}
           <header
             className={cn(
-              'flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-4 py-2.5',
+              'flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-3 py-2 sm:px-4',
               isDark ? 'border-slate-800 bg-slate-950/80' : 'border-slate-200 bg-white',
             )}
           >
             <div className="flex items-center gap-2 min-w-0">
-              <h1 className={cn('truncate text-base font-semibold', isDark ? 'text-slate-100' : 'text-slate-900')}>
+              <h1 className={cn('truncate text-base font-semibold', isMobile && 'hidden', isDark ? 'text-slate-100' : 'text-slate-900')}>
                 {activeTitle}
               </h1>
               {!isSuperadmin ? (
@@ -830,9 +855,11 @@ export default function SystemMonitorDashboard() {
                       searchRef.current?.blur();
                     }
                   }}
-                  placeholder={tr.searchAllPlaceholder}
+                  title={tr.searchAllPlaceholder}
+                  aria-label={tr.searchAllPlaceholder}
+                  placeholder={activeTab === 'processes' ? tr.searchProcesses : tr.searchAllPlaceholder}
                   className={cn(
-                    'w-full rounded-lg border py-1.5 pl-8 pr-12 text-xs outline-none transition-colors',
+                    'w-full rounded-lg border py-1.5 pl-8 pr-8 text-xs outline-none transition-colors sm:pr-14',
                     isDark
                       ? 'border-slate-700 bg-slate-900 text-slate-100 placeholder:text-slate-500 focus:border-sky-500'
                       : 'border-slate-200 bg-slate-50 text-slate-900 placeholder:text-slate-400 focus:border-sky-500 focus:bg-white',
@@ -898,7 +925,7 @@ export default function SystemMonitorDashboard() {
           </header>
 
           {/* Main scrollable/flex body */}
-          <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden p-3 sm:p-4">
+          <div className={cn('flex min-h-0 flex-1 flex-col gap-2.5 sm:p-4', isMobile ? 'overflow-y-auto p-2 pb-20' : 'overflow-hidden p-3')}>
             {/* Error banner */}
             {error ? (
               <div
@@ -936,7 +963,7 @@ export default function SystemMonitorDashboard() {
             ) : null}
 
             {/* 1. Top Band of 5 Metric Cards */}
-            <section className="grid shrink-0 grid-cols-2 gap-2.5 sm:grid-cols-3 xl:grid-cols-5">
+            <section style={{ gridTemplateColumns: `repeat(${moduleWidth >= 1040 ? 5 : moduleWidth >= 720 ? 3 : 2}, minmax(0, 1fr))` }} className="grid shrink-0 gap-2">
               <MetricCard
                 isDark={isDark}
                 label={tr.cardCpu}
@@ -999,8 +1026,8 @@ export default function SystemMonitorDashboard() {
             </section>
 
             {/* 2. Workspace Row: Main Tab Panel + Collapsible Right "This server" Panel */}
-            <div className="flex min-h-0 flex-1 gap-3 overflow-hidden">
-              {/* Left Main Content Panel */}
+            <div className={cn('flex min-h-0 flex-1 gap-3', isMobile ? 'min-h-[440px] shrink-0' : 'overflow-hidden')}>
+              {/* Left Main Content Panel */} 
               <div className={cn(chromePanel(isDark), 'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden')}>
                 {loading && !stats ? (
                   <div className="flex flex-1 items-center justify-center gap-2 text-sm opacity-70">
@@ -1018,8 +1045,8 @@ export default function SystemMonitorDashboard() {
                         isDark ? 'border-slate-800' : 'border-slate-200/90',
                       )}
                     >
-                      <div className="flex items-center gap-2 text-xs">
-                        <span className={cn('font-semibold tabular-nums', isDark ? 'text-slate-200' : 'text-slate-800')}>
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <span className={cn('whitespace-nowrap font-semibold tabular-nums', isDark ? 'text-slate-200' : 'text-slate-800')}>
                           {groupedMode
                             ? trf('groupsCount', { n: processGroups.length })
                             : trf('processesCount', { n: filteredProcesses.length })}
@@ -1034,7 +1061,7 @@ export default function SystemMonitorDashboard() {
                             type="button"
                             onClick={() => setGroupedMode(true)}
                             className={cn(
-                              'inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[0.6875rem] font-medium transition-colors',
+                              'inline-flex items-center gap-1 whitespace-nowrap rounded-md px-2 py-0.5 text-[0.6875rem] font-medium transition-colors',
                               groupedMode
                                 ? isDark
                                   ? 'bg-slate-700 text-white'
@@ -1051,7 +1078,7 @@ export default function SystemMonitorDashboard() {
                             type="button"
                             onClick={() => setGroupedMode(false)}
                             className={cn(
-                              'inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[0.6875rem] font-medium transition-colors',
+                              'inline-flex items-center gap-1 whitespace-nowrap rounded-md px-2 py-0.5 text-[0.6875rem] font-medium transition-colors',
                               !groupedMode
                                 ? isDark
                                   ? 'bg-slate-700 text-white'
@@ -1116,8 +1143,8 @@ export default function SystemMonitorDashboard() {
                       ) : null}
                     </div>
 
-                    <div className="min-h-0 flex-1 overflow-auto">
-                      <table className="w-full border-collapse text-left text-xs">
+                    <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
+                      <table className="w-full table-fixed border-collapse text-left text-xs">
                         <thead
                           className={cn(
                             'sticky top-0 z-10 border-b',
@@ -1125,16 +1152,16 @@ export default function SystemMonitorDashboard() {
                           )}
                         >
                           <tr>
-                            <th className="w-8 px-2.5 py-2" />
+                            <th className="w-8 px-1.5 py-2" />
                             <SortTh field="name" label={tr.colName} />
-                            <SortTh field="pid" label={tr.colPid} align="right" className="w-16" />
-                            <SortTh field="username" label={tr.colUser} className={showServerPanel ? 'hidden 2xl:table-cell' : 'hidden lg:table-cell'} />
-                            <SortTh field="cpu_percent" label={tr.colCpu} align="right" className="w-16" />
-                            <SortTh field="rss" label={tr.colMem} align="right" className="w-20" />
-                            <SortTh field="num_threads" label={tr.colThreads} align="right" className="hidden 2xl:table-cell w-16" />
-                            <SortTh field="status" label={tr.colState} className="hidden sm:table-cell w-20" />
-                            <th className={cn('px-2.5 py-2 text-right text-[0.6875rem] font-semibold uppercase tracking-wide', isDark ? 'text-slate-400' : 'text-slate-500')}>
-                              {tr.colActions}
+                            <SortTh field="pid" label={tr.colPid} align="right" className={cn(pidColClass, 'w-[78px]')} />
+                            <SortTh field="username" label={tr.colUser} className={cn(userColClass, 'w-20')} />
+                            <SortTh field="cpu_percent" label={tr.colCpu} align="right" className={isMobile ? 'w-[60px]' : 'w-[68px]'} />
+                            <SortTh field="rss" label={tr.colMem} align="right" className={isMobile ? 'w-[70px]' : 'w-[78px]'} />
+                            <SortTh field="num_threads" label={tr.colThreads} align="right" className={cn(threadsColClass, 'w-14')} />
+                            <SortTh field="status" label={tr.colState} className={cn(stateColClass, 'w-[82px]')} />
+                            <th aria-label={tr.colActions} title={tr.colActions} className={cn(isMobile ? 'w-[44px]' : 'w-[80px]', 'overflow-hidden px-1 py-2 text-right text-[0.6875rem] font-semibold', isDark ? 'text-slate-400' : 'text-slate-500')}>
+                              {isMobile ? '' : tr.colActions}
                             </th>
                           </tr>
                         </thead>
@@ -1170,7 +1197,7 @@ export default function SystemMonitorDashboard() {
                                         : '',
                                     )}
                                   >
-                                    <td className="px-2.5 py-2">
+                                    <td className="px-1.5 py-2">
                                       <input
                                         type="checkbox"
                                         disabled={selectableChildren.length === 0}
@@ -1182,7 +1209,7 @@ export default function SystemMonitorDashboard() {
                                         className="h-3.5 w-3.5 rounded border-slate-400 accent-sky-600"
                                       />
                                     </td>
-                                    <td className="max-w-[220px] px-2.5 py-2">
+                                    <td className="overflow-hidden px-1.5 py-2">
                                       <div className="flex items-center gap-1.5 min-w-0">
                                         {grp.count > 1 ? (
                                           <button
@@ -1246,35 +1273,35 @@ export default function SystemMonitorDashboard() {
                                           />
                                         ) : null}
                                       </div>
-                                    </td>
-                                    <td className={cn('px-2.5 py-2 text-right font-mono tabular-nums', isDark ? 'text-slate-400' : 'text-slate-500')}>
+                                    {isMobile && singleChild ? <div className={cn('pl-5 font-mono text-[0.625rem]', isDark ? 'text-slate-400' : 'text-slate-500')}>PID {singleChild.pid}</div> : null}</td>
+                                    <td className={cn('px-1.5 py-2 text-right font-mono tabular-nums truncate', pidColClass, isDark ? 'text-slate-400' : 'text-slate-500')}>
                                       {singleChild ? singleChild.pid : '—'}
                                     </td>
-                                    <td className={cn(showServerPanel ? 'hidden 2xl:table-cell' : 'hidden lg:table-cell', 'max-w-[96px] truncate px-2.5 py-2', isDark ? 'text-slate-400' : 'text-slate-600')}>
+                                    <td className={cn(userColClass, 'max-w-[96px] truncate px-1.5 py-2', isDark ? 'text-slate-400' : 'text-slate-600')}>
                                       {grp.users.join(', ') || tr.na}
                                     </td>
-                                    <td className={cn('px-2.5 py-2 text-right font-mono tabular-nums font-medium', grp.cpu_percent >= 50 ? 'text-rose-500' : isDark ? 'text-slate-200' : 'text-slate-800')}>
+                                    <td className={cn('px-1.5 py-2 text-right font-mono tabular-nums font-medium', grp.cpu_percent >= 50 ? 'text-rose-500' : isDark ? 'text-slate-200' : 'text-slate-800')}>
                                       {grp.cpu_percent.toFixed(1)}%
                                     </td>
-                                    <td className={cn('whitespace-nowrap px-2.5 py-2 text-right font-mono tabular-nums', isDark ? 'text-slate-300' : 'text-slate-700')}>
+                                    <td className={cn('whitespace-nowrap px-1.5 py-2 text-right font-mono tabular-nums', isDark ? 'text-slate-300' : 'text-slate-700')}>
                                       {formatBytes(grp.rss)}
                                     </td>
-                                    <td className={cn('hidden 2xl:table-cell px-2.5 py-2 text-right font-mono tabular-nums', isDark ? 'text-slate-400' : 'text-slate-500')}>
+                                    <td className={cn(threadsColClass, 'px-1.5 py-2 text-right font-mono tabular-nums', isDark ? 'text-slate-400' : 'text-slate-500')}>
                                       {grp.num_threads}
                                     </td>
-                                    <td className="hidden sm:table-cell px-2.5 py-2">
+                                    <td className={cn(stateColClass, 'px-1.5 py-2')}>
                                       <span
                                         className={cn(
-                                          'inline-flex rounded px-1.5 py-0.5 text-[0.625rem] font-medium',
+                                          'inline-flex max-w-full truncate rounded px-1 py-0.5 text-[0.625rem] font-medium',
                                           stateBadgeClass(grp.has_running ? 'running' : singleChild?.status || 'sleeping'),
                                         )}
                                       >
                                         {grp.has_running ? 'running' : singleChild?.status || 'sleeping'}
                                       </span>
                                     </td>
-                                    <td className="whitespace-nowrap px-2.5 py-2 text-right">
+                                    <td className="whitespace-nowrap px-1 py-2 text-right">
                                       {singleChild ? (
-                                        <div className="inline-flex items-center gap-1">
+                                        <div className="inline-flex items-center gap-0">
                                           <button
                                             type="button"
                                             onClick={() => {
@@ -1301,7 +1328,7 @@ export default function SystemMonitorDashboard() {
                                               })
                                             }
                                             title={singleChild.protected ? tr.protectedBadge : !isSuperadmin ? tr.adminOnlyHint : tr.gracefulEnd}
-                                            className="rounded p-1 text-amber-500 hover:bg-amber-500/15 disabled:opacity-30"
+                                            style={isMobile ? { display: 'none' } : undefined} className="rounded p-1 text-amber-500 hover:bg-amber-500/15 disabled:opacity-30"
                                           >
                                             <Icons.Square className="h-3.5 w-3.5" />
                                           </button>
@@ -1317,7 +1344,7 @@ export default function SystemMonitorDashboard() {
                                               })
                                             }
                                             title={singleChild.protected ? tr.protectedBadge : !isSuperadmin ? tr.adminOnlyHint : tr.forceKill}
-                                            className="rounded p-1 text-rose-500 hover:bg-rose-500/15 disabled:opacity-30"
+                                            style={isMobile ? { display: 'none' } : undefined} className="rounded p-1 text-rose-500 hover:bg-rose-500/15 disabled:opacity-30"
                                           >
                                             <Icons.Skull className="h-3.5 w-3.5" />
                                           </button>
@@ -1352,7 +1379,7 @@ export default function SystemMonitorDashboard() {
                                       isDark ? 'bg-slate-900/60 hover:bg-slate-800/60' : 'bg-slate-50/70 hover:bg-slate-100/80',
                                     )}
                                   >
-                                    <td className="px-2.5 py-1.5 pl-4">
+                                    <td className="px-1.5 py-1.5 pl-4">
                                       <input
                                         type="checkbox"
                                         disabled={Boolean(p.protected)}
@@ -1361,7 +1388,7 @@ export default function SystemMonitorDashboard() {
                                         className="h-3.5 w-3.5 rounded border-slate-400 accent-sky-600"
                                       />
                                     </td>
-                                    <td className="max-w-[220px] py-1.5 pl-7 pr-2.5">
+                                    <td className="overflow-hidden py-1.5 pl-5 pr-1.5">
                                       <button
                                         type="button"
                                         onClick={() => {
@@ -1381,29 +1408,29 @@ export default function SystemMonitorDashboard() {
                                           {p.cmdline_preview}
                                         </p>
                                       ) : null}
-                                    </td>
-                                    <td className={cn('px-2.5 py-1.5 text-right font-mono tabular-nums', isDark ? 'text-slate-400' : 'text-slate-500')}>
+                                    {isMobile ? <div className={cn('font-mono text-[0.625rem]', isDark ? 'text-slate-400' : 'text-slate-500')}>PID {p.pid}</div> : null}</td>
+                                    <td className={cn('px-1.5 py-1.5 text-right font-mono tabular-nums truncate', pidColClass, isDark ? 'text-slate-400' : 'text-slate-500')}>
                                       {p.pid}
                                     </td>
-                                    <td className={cn(showServerPanel ? 'hidden 2xl:table-cell' : 'hidden lg:table-cell', 'max-w-[96px] truncate px-2.5 py-1.5', isDark ? 'text-slate-400' : 'text-slate-600')}>
+                                    <td className={cn(userColClass, 'max-w-[96px] truncate px-1.5 py-1.5', isDark ? 'text-slate-400' : 'text-slate-600')}>
                                       {p.username || tr.na}
                                     </td>
-                                    <td className={cn('whitespace-nowrap px-2.5 py-1.5 text-right font-mono tabular-nums', isDark ? 'text-slate-300' : 'text-slate-700')}>
+                                    <td className={cn('whitespace-nowrap px-1.5 py-1.5 text-right font-mono tabular-nums', isDark ? 'text-slate-300' : 'text-slate-700')}>
                                       {(p.cpu_percent || 0).toFixed(1)}%
                                     </td>
-                                    <td className={cn('whitespace-nowrap px-2.5 py-1.5 text-right font-mono tabular-nums', isDark ? 'text-slate-300' : 'text-slate-700')}>
+                                    <td className={cn('whitespace-nowrap px-1.5 py-1.5 text-right font-mono tabular-nums', isDark ? 'text-slate-300' : 'text-slate-700')}>
                                       {formatBytes(p.rss || 0)}
                                     </td>
-                                    <td className={cn('hidden 2xl:table-cell px-2.5 py-1.5 text-right font-mono tabular-nums', isDark ? 'text-slate-500' : 'text-slate-400')}>
+                                    <td className={cn(threadsColClass, 'px-1.5 py-1.5 text-right font-mono tabular-nums', isDark ? 'text-slate-500' : 'text-slate-400')}>
                                       {p.num_threads ?? tr.na}
                                     </td>
-                                    <td className="hidden sm:table-cell px-2.5 py-1.5">
-                                      <span className={cn('inline-flex rounded px-1.5 py-0.5 text-[0.625rem] font-medium', stateBadgeClass(p.status || ''))}>
+                                    <td className={cn(stateColClass, 'px-1.5 py-1.5')}>
+                                      <span className={cn('inline-flex max-w-full truncate rounded px-1 py-0.5 text-[0.625rem] font-medium', stateBadgeClass(p.status || ''))}>
                                         {p.status || tr.na}
                                       </span>
                                     </td>
-                                    <td className="whitespace-nowrap px-2.5 py-1.5 text-right">
-                                      <div className="inline-flex items-center gap-1">
+                                    <td className="whitespace-nowrap px-1 py-1.5 text-right">
+                                      <div className="inline-flex items-center gap-0">
                                         <button
                                           type="button"
                                           onClick={() => {
@@ -1422,7 +1449,7 @@ export default function SystemMonitorDashboard() {
                                             setSignalModal({ pids: [p.pid], skippedProtected: 0, label: p.name, signal: 'term' })
                                           }
                                           title={p.protected ? tr.protectedBadge : tr.gracefulEnd}
-                                          className="rounded p-1 text-amber-500 hover:bg-amber-500/15 disabled:opacity-30"
+                                          style={isMobile ? { display: 'none' } : undefined} className="rounded p-1 text-amber-500 hover:bg-amber-500/15 disabled:opacity-30"
                                         >
                                           <Icons.Square className="h-3.5 w-3.5" />
                                         </button>
@@ -1433,7 +1460,7 @@ export default function SystemMonitorDashboard() {
                                             setSignalModal({ pids: [p.pid], skippedProtected: 0, label: p.name, signal: 'kill' })
                                           }
                                           title={p.protected ? tr.protectedBadge : tr.forceKill}
-                                          className="rounded p-1 text-rose-500 hover:bg-rose-500/15 disabled:opacity-30"
+                                          style={isMobile ? { display: 'none' } : undefined} className="rounded p-1 text-rose-500 hover:bg-rose-500/15 disabled:opacity-30"
                                         >
                                           <Icons.Skull className="h-3.5 w-3.5" />
                                         </button>
@@ -1466,7 +1493,7 @@ export default function SystemMonitorDashboard() {
                                       : 'hover:bg-slate-50',
                                 )}
                               >
-                                <td className="px-2.5 py-2">
+                                <td className="px-1.5 py-2">
                                   <input
                                     type="checkbox"
                                     disabled={Boolean(p.protected)}
@@ -1475,7 +1502,7 @@ export default function SystemMonitorDashboard() {
                                     className="h-3.5 w-3.5 rounded border-slate-400 accent-sky-600"
                                   />
                                 </td>
-                                <td className="max-w-[230px] px-2.5 py-2">
+                                <td className="overflow-hidden px-1.5 py-2">
                                   <div className="flex items-center gap-1.5 min-w-0">
                                     <button
                                       type="button"
@@ -1500,29 +1527,29 @@ export default function SystemMonitorDashboard() {
                                       {p.cmdline_preview}
                                     </p>
                                   ) : null}
-                                </td>
-                                <td className={cn('px-2.5 py-2 text-right font-mono tabular-nums', isDark ? 'text-slate-400' : 'text-slate-500')}>
+                                {isMobile ? <div className={cn('font-mono text-[0.625rem]', isDark ? 'text-slate-400' : 'text-slate-500')}>PID {p.pid}</div> : null}</td>
+                                <td className={cn('px-1.5 py-2 text-right font-mono tabular-nums truncate', pidColClass, isDark ? 'text-slate-400' : 'text-slate-500')}>
                                   {p.pid}
                                 </td>
-                                <td className={cn(showServerPanel ? 'hidden 2xl:table-cell' : 'hidden lg:table-cell', 'max-w-[96px] truncate px-2.5 py-2', isDark ? 'text-slate-400' : 'text-slate-600')}>
+                                <td className={cn(userColClass, 'max-w-[96px] truncate px-1.5 py-2', isDark ? 'text-slate-400' : 'text-slate-600')}>
                                   {p.username || tr.na}
                                 </td>
-                                <td className={cn('px-2.5 py-2 text-right font-mono tabular-nums font-medium', (p.cpu_percent || 0) >= 50 ? 'text-rose-500' : isDark ? 'text-slate-200' : 'text-slate-800')}>
+                                <td className={cn('px-1.5 py-2 text-right font-mono tabular-nums font-medium', (p.cpu_percent || 0) >= 50 ? 'text-rose-500' : isDark ? 'text-slate-200' : 'text-slate-800')}>
                                   {(p.cpu_percent || 0).toFixed(1)}%
                                 </td>
-                                <td className={cn('whitespace-nowrap px-2.5 py-2 text-right font-mono tabular-nums', isDark ? 'text-slate-300' : 'text-slate-700')}>
+                                <td className={cn('whitespace-nowrap px-1.5 py-2 text-right font-mono tabular-nums', isDark ? 'text-slate-300' : 'text-slate-700')}>
                                   {formatBytes(p.rss || 0)}
                                 </td>
-                                <td className={cn('hidden 2xl:table-cell px-2.5 py-2 text-right font-mono tabular-nums', isDark ? 'text-slate-400' : 'text-slate-500')}>
+                                <td className={cn(threadsColClass, 'px-1.5 py-2 text-right font-mono tabular-nums', isDark ? 'text-slate-400' : 'text-slate-500')}>
                                   {p.num_threads ?? tr.na}
                                 </td>
-                                <td className="hidden sm:table-cell px-2.5 py-2">
-                                  <span className={cn('inline-flex rounded px-1.5 py-0.5 text-[0.625rem] font-medium', stateBadgeClass(p.status || ''))}>
+                                <td className={cn(stateColClass, 'px-1.5 py-2')}>
+                                  <span className={cn('inline-flex max-w-full truncate rounded px-1 py-0.5 text-[0.625rem] font-medium', stateBadgeClass(p.status || ''))}>
                                     {p.status || tr.na}
                                   </span>
                                 </td>
-                                <td className="whitespace-nowrap px-2.5 py-2 text-right">
-                                  <div className="inline-flex items-center gap-1">
+                                <td className="whitespace-nowrap px-1 py-2 text-right">
+                                  <div className="inline-flex items-center gap-0">
                                     <button
                                       type="button"
                                       onClick={() => {
@@ -1541,7 +1568,7 @@ export default function SystemMonitorDashboard() {
                                         setSignalModal({ pids: [p.pid], skippedProtected: 0, label: p.name, signal: 'term' })
                                       }
                                       title={p.protected ? tr.protectedBadge : !isSuperadmin ? tr.adminOnlyHint : tr.gracefulEnd}
-                                      className="rounded p-1 text-amber-500 hover:bg-amber-500/15 disabled:opacity-30"
+                                      style={isMobile ? { display: 'none' } : undefined} className="rounded p-1 text-amber-500 hover:bg-amber-500/15 disabled:opacity-30"
                                     >
                                       <Icons.Square className="h-3.5 w-3.5" />
                                     </button>
@@ -1552,7 +1579,7 @@ export default function SystemMonitorDashboard() {
                                         setSignalModal({ pids: [p.pid], skippedProtected: 0, label: p.name, signal: 'kill' })
                                       }
                                       title={p.protected ? tr.protectedBadge : !isSuperadmin ? tr.adminOnlyHint : tr.forceKill}
-                                      className="rounded p-1 text-rose-500 hover:bg-rose-500/15 disabled:opacity-30"
+                                      style={isMobile ? { display: 'none' } : undefined} className="rounded p-1 text-rose-500 hover:bg-rose-500/15 disabled:opacity-30"
                                     >
                                       <Icons.Skull className="h-3.5 w-3.5" />
                                     </button>
@@ -1590,21 +1617,21 @@ export default function SystemMonitorDashboard() {
                       {connLoading ? <Icons.Loader2 className="h-3.5 w-3.5 animate-spin opacity-60" /> : null}
                     </div>
 
-                    <div className="min-h-0 flex-1 overflow-auto">
-                      <table className="w-full border-collapse text-left text-xs">
+                    <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
+                      <table className="w-full table-fixed border-collapse text-left text-xs">
                         <thead
                           className={cn(
                             'sticky top-0 z-10 border-b',
                             isDark ? 'border-slate-800 bg-slate-900/95' : 'border-slate-200 bg-slate-50/95',
                           )}
                         >
-                          <tr className={cn('whitespace-nowrap text-[0.6875rem] font-semibold uppercase tracking-wide', isDark ? 'text-slate-400' : 'text-slate-500')}>
-                            <th className="px-2.5 py-2">{tr.colProto}</th>
-                            <th className="px-2.5 py-2">{tr.colLocal}</th>
-                            <th className={showServerPanel ? 'hidden xl:table-cell px-2.5 py-2' : 'hidden md:table-cell px-2.5 py-2'}>{tr.colRemote}</th>
-                            <th className="px-2.5 py-2">{tr.colState}</th>
-                            <th className="px-2.5 py-2">{tr.colProcess}</th>
-                            <th className="px-2.5 py-2 text-right">{tr.colActions}</th>
+                          <tr className={cn('text-[0.6875rem] font-semibold', isDark ? 'text-slate-400' : 'text-slate-500')}>
+                            <th className={cn('w-[78px] px-1.5 py-2', isMobile && 'w-[52px]')}>{tr.colProto}</th>
+                            <th className="px-1.5 py-2">{tr.colLocal}</th>
+                            <th className={cn(tableWidth >= 560 && connFilter !== 'listening' ? 'table-cell' : 'hidden', 'px-1.5 py-2')}>{tr.colRemote}</th>
+                            <th className={cn(isMobile ? 'hidden' : 'table-cell', 'w-24 px-1.5 py-2')}>{tr.colState}</th>
+                            <th className="px-1.5 py-2">{tr.colProcess}</th>
+                            <th aria-label={tr.colActions} className={cn('px-1.5 py-2 text-right', isMobile ? 'w-[44px]' : 'w-[88px]')}>{isMobile ? '' : tr.colActions}</th>
                           </tr>
                         </thead>
                         <tbody className={cn('divide-y', isDark ? 'divide-slate-800/80' : 'divide-slate-100')}>
@@ -1620,7 +1647,7 @@ export default function SystemMonitorDashboard() {
                                 key={`${c.protocol}-${c.local_address}:${c.local_port}-${c.remote_address}:${c.remote_port}-${idx}`}
                                 className={cn(isDark ? 'hover:bg-slate-800/50' : 'hover:bg-slate-50')}
                               >
-                                <td className="px-3 py-2">
+                                <td className="px-1.5 py-2">
                                   <span
                                     className={cn(
                                       'inline-flex rounded px-1.5 py-0.5 font-mono text-[0.625rem] font-semibold',
@@ -1636,7 +1663,7 @@ export default function SystemMonitorDashboard() {
                                     {c.protocol}
                                   </span>
                                 </td>
-                                <td className={cn('px-3 py-2 font-mono tabular-nums', isDark ? 'text-slate-100' : 'text-slate-900')}>
+                                <td className={cn('break-all px-1.5 py-2 font-mono tabular-nums', isDark ? 'text-slate-100' : 'text-slate-900')}>
                                   {c.local_address}
                                   {c.local_port !== null ? (
                                     <span className={cn('font-semibold', isDark ? 'text-sky-400' : 'text-sky-600')}>
@@ -1644,18 +1671,18 @@ export default function SystemMonitorDashboard() {
                                     </span>
                                   ) : null}
                                 </td>
-                                <td className={cn(showServerPanel ? 'hidden xl:table-cell' : 'hidden md:table-cell', 'whitespace-nowrap px-2.5 py-2 font-mono tabular-nums', isDark ? 'text-slate-400' : 'text-slate-500')}>
+                                <td className={cn(tableWidth >= 560 && connFilter !== 'listening' ? 'table-cell' : 'hidden', 'break-all px-1.5 py-2 font-mono tabular-nums', isDark ? 'text-slate-400' : 'text-slate-500')}>
                                   {c.remote_address}
                                   {c.remote_port !== null ? `:${c.remote_port}` : ''}
                                 </td>
-                                <td className="px-3 py-2">
-                                  <span className={cn('inline-flex rounded px-1.5 py-0.5 text-[0.625rem] font-medium', stateBadgeClass(c.state))}>
+                                <td className={cn(isMobile ? 'hidden' : 'table-cell', 'overflow-hidden px-1.5 py-2')}>
+                                  <span title={c.state} className={cn('inline-block max-w-full truncate rounded px-1.5 py-0.5 text-[0.625rem] font-medium', stateBadgeClass(c.state))}>
                                     {c.state}
                                   </span>
                                 </td>
-                                <td className="px-3 py-2">
+                                <td className="px-1.5 py-2">
                                   {c.pid ? (
-                                    <div className="flex items-center gap-1.5">
+                                    <div className="flex flex-wrap items-center gap-x-1.5 break-all">
                                       <span className={cn('font-medium', isDark ? 'text-slate-200' : 'text-slate-800')}>
                                         {c.process_name || `pid-${c.pid}`}
                                       </span>
@@ -1667,11 +1694,13 @@ export default function SystemMonitorDashboard() {
                                     <span className="opacity-45">{tr.na}</span>
                                   )}
                                 </td>
-                                <td className="px-3 py-2 text-right">
+                                <td className="px-1 py-2 text-right">
                                   {c.pid ? (
                                     <button
                                       type="button"
                                       onClick={() => jumpToProcess(c.pid!)}
+                                      title={tr.jumpToProcess}
+                                      aria-label={tr.jumpToProcess}
                                       className={cn(
                                         'inline-flex whitespace-nowrap items-center gap-1 rounded-md px-2 py-1 text-[0.6875rem] font-medium transition-colors',
                                         isDark
@@ -1679,7 +1708,7 @@ export default function SystemMonitorDashboard() {
                                           : 'bg-slate-100 text-sky-700 hover:bg-slate-200',
                                       )}
                                     >
-                                      <span>{tr.jumpToProcess}</span>
+                                      {!isMobile ? <span>{tr.jumpToProcess}</span> : null}
                                       <Icons.ArrowUpRight className="h-3 w-3" />
                                     </button>
                                   ) : null}
@@ -1811,8 +1840,8 @@ export default function SystemMonitorDashboard() {
                                         {svc.enabled_state}
                                       </span>
                                     </td>
-                                    <td className="whitespace-nowrap px-3 py-2 text-right">
-                                      <div className="inline-flex items-center gap-1">
+                                    <td className="px-3 py-2 text-right">
+                                      <div className="flex flex-wrap items-center justify-end gap-1">
                                         {!isActive ? (
                                           <button
                                             type="button"
@@ -1851,7 +1880,7 @@ export default function SystemMonitorDashboard() {
                                             onClick={() => handleServiceActionClick(svc, 'disable')}
                                             title={svc.protected ? tr.protectedServiceTip : !isSuperadmin ? tr.adminOnlyHint : tr.disable}
                                             className={cn(
-                                              'hidden lg:inline-block rounded px-2 py-1 text-[0.6875rem] font-medium disabled:opacity-30',
+                                              'inline-block rounded px-2 py-1 text-[0.6875rem] font-medium disabled:opacity-30',
                                               isDark ? 'text-slate-300 hover:bg-slate-800' : 'text-slate-600 hover:bg-slate-100',
                                             )}
                                           >
@@ -1864,7 +1893,7 @@ export default function SystemMonitorDashboard() {
                                             onClick={() => handleServiceActionClick(svc, 'enable')}
                                             title={!isSuperadmin ? tr.adminOnlyHint : tr.enable}
                                             className={cn(
-                                              'hidden lg:inline-block rounded px-2 py-1 text-[0.6875rem] font-medium disabled:opacity-30',
+                                              'inline-block rounded px-2 py-1 text-[0.6875rem] font-medium disabled:opacity-30',
                                               isDark ? 'text-slate-300 hover:bg-slate-800' : 'text-slate-600 hover:bg-slate-100',
                                             )}
                                           >
@@ -2015,7 +2044,7 @@ export default function SystemMonitorDashboard() {
 
               {/* Right Side Panel: "This server" (inline on >= lg, modal on narrow) */}
               {showServerPanel && !isNarrow ? (
-                <div className="w-[248px] xl:w-[264px] shrink-0 min-h-0">
+                <div className="w-[240px] shrink-0 min-h-0">
                   <ThisServerPanel
                     isDark={isDark}
                     info={serverInfo}
@@ -2030,7 +2059,7 @@ export default function SystemMonitorDashboard() {
           {/* Bottom Status Bar */}
           <footer
             className={cn(
-              'flex shrink-0 flex-wrap items-center justify-between gap-2 border-t px-4 py-1.5 text-[0.6875rem]',
+              'flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t px-3 py-1.5 text-[0.6875rem] sm:px-4',
               isDark ? 'border-slate-800 bg-slate-950/90 text-slate-400' : 'border-slate-200 bg-white text-slate-500',
             )}
           >
