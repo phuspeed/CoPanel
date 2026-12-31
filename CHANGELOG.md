@@ -6,6 +6,13 @@ All notable changes to CoPanel are documented in this file.
 
 ### English
 
+**CoPanel 1.1.30: fresher App Store modules behind Cloudflare**
+
+- **Cache headers.** Nginx now tells browsers and Cloudflare not to cache the panel's index page or App Store extension bundles. Existing servers receive the new headers when they upgrade, because the installer rewrites the panel's Nginx site. The reference configuration also gives `/extensions/` priority over the long-lived cache for static JavaScript.
+- **Versioned module URLs.** The panel loads App Store modules with `?v=<version>` from the module manifest, so a newly installed version loads its own bundle. Older manifests without a version still load from the original URL.
+- **Post-install version check.** After installing a prebuilt or extension module, the App Store compares the served UI manifest with the installed version and logs a warning if they differ.
+- **Related App Store rebuild.** App Store prebuilt modules were rebuilt (CoPanel-AppStore #57) to import the panel's shared vendor files under `/assets/` directly, fixing a loading error caused by `react/jsx-runtime`. Update those modules from the App Store.
+
 **CoPanel 1.1.29: redesigned System Monitor**
 
 - **System Monitor 1.2.0.** The module has a redesigned interface with CPU, memory, disk, network and load average cards. Live sparklines are kept only in the browser and no resource history is stored on the server.
@@ -251,6 +258,12 @@ All notable changes to CoPanel are documented in this file.
 - Project list status uses a single `docker ps` instead of N× `compose ps`.
 
 ### Tiếng Việt (tóm tắt)
+
+- CoPanel 1.1.30:
+  - Header bộ nhớ đệm: Nginx yêu cầu trình duyệt và Cloudflare không lưu bộ nhớ đệm cho trang chính của panel và các gói giao diện của module App Store. Máy chủ hiện có nhận header mới khi nâng cấp, vì trình cài đặt ghi lại cấu hình Nginx của panel. Cấu hình tham khảo cũng ưu tiên `/extensions/` hơn quy tắc lưu JavaScript tĩnh trong thời gian dài.
+  - URL module theo phiên bản: panel tải module App Store với `?v=<version>` lấy từ manifest của module, giúp tải đúng gói giao diện của phiên bản vừa cài. Manifest cũ không có phiên bản vẫn tải từ URL ban đầu.
+  - Kiểm tra phiên bản sau khi cài: sau khi cài module dựng sẵn hoặc module dạng extension, App Store so sánh manifest giao diện đang phục vụ với phiên bản đã cài và ghi cảnh báo vào nhật ký nếu khác nhau.
+  - Dựng lại App Store liên quan: các module dựng sẵn trên App Store đã được dựng lại (CoPanel-AppStore #57) để nhập trực tiếp các tệp thư viện dùng chung của panel trong `/assets/`, sửa lỗi tải module do `react/jsx-runtime`. Hãy cập nhật các module đó từ App Store.
 
 - CoPanel 1.1.29:
   - System Monitor 1.2.0: thiết kế lại giao diện với các thẻ CPU, bộ nhớ, ổ đĩa, mạng và tải hệ thống. Biểu đồ trực tiếp chỉ được lưu trong trình duyệt, máy chủ không lưu lịch sử tài nguyên.
