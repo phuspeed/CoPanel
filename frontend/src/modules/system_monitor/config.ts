@@ -11,6 +11,6 @@ export default {
   description: 'Real-time system resource monitoring',
   component: SystemMonitorDashboard,
   windowMode: true,
-  defaultWindowSize: { width: 1024, height: 700 },
+  defaultWindowSize: { width: 1180, height: 740 },
   singleton: true,
 };
