@@ -43,6 +43,7 @@ export default function AppStoreDashboard() {
   const [activePkgId, setActivePkgId] = useState<string | null>(null);
   const [buildLogs, setBuildLogs] = useState<string[]>([]);
   const [buildStatus, setBuildStatus] = useState<string | null>(null);
+  const [uiSkipReason, setUiSkipReason] = useState<string | null>(null);
   const [buildProgress, setBuildProgress] = useState<number>(0);
   const [showBuildLogs, setShowBuildLogs] = useState(false);
   const [restartRequired, setRestartRequired] = useState(false);
@@ -79,6 +80,8 @@ export default function AppStoreDashboard() {
       restart_required?: boolean;
       restart_scheduled?: boolean;
       restart_reason?: string | null;
+      ui_update_skipped?: boolean;
+      ui_skip_reason?: string;
     },
     successLabel: string,
     extensionInstall?: boolean,
@@ -109,7 +112,16 @@ export default function AppStoreDashboard() {
         setRestartRequired(true);
         setRestartReason(b.restart_reason ?? null);
         setMsg(tr.installSuccessNeedsRestart(successLabel));
+      } else if (b.ui_update_skipped) {
+        setUiSkipReason(b.ui_skip_reason || '');
+        setShowBuildLogs(true);
+        setMsg(
+          language === 'vi'
+            ? `⚠️ Đã cài ${successLabel}, nhưng giao diện mới CHƯA được áp dụng. Xem log để biết lý do và cách xử lý.`
+            : `⚠️ ${successLabel} installed, but the new UI was NOT applied. See the log for the reason and next step.`,
+        );
       } else {
+        setUiSkipReason(null);
         setMsg(
           extensionInstall
             ? tr.installSuccessExtension(successLabel)
@@ -365,6 +377,14 @@ export default function AppStoreDashboard() {
                   setRestartRequired(true);
                   setRestartReason(b.restart_reason ?? null);
                   setMsg(tr.installSuccessNeedsRestart(`${updates.length} modules`));
+                } else if (b.ui_update_skipped) {
+                  setUiSkipReason(b.ui_skip_reason || '');
+                  setShowBuildLogs(true);
+                  setMsg(
+                    language === 'vi'
+                      ? '⚠️ Đã cập nhật module, nhưng giao diện mới CHƯA được áp dụng. Xem log để biết lý do và cách xử lý.'
+                      : '⚠️ Modules updated, but the new UI was NOT applied. See the log for the reason and next step.',
+                  );
                 } else {
                   setMsg(tr.updateAllSuccess(updates.length));
                   setTimeout(() => window.location.reload(), 1200);
@@ -609,6 +629,7 @@ export default function AppStoreDashboard() {
         buildStatus={buildStatus}
         buildProgress={buildProgress}
         showBuildLogs={showBuildLogs}
+        uiSkipReason={uiSkipReason}
         onToggleLogs={() => setShowBuildLogs((v) => !v)}
         onClose={resetBuildModal}
         restartRequired={restartRequired}
