@@ -95,6 +95,14 @@ def env(tmp_path, monkeypatch):
         )
 
     monkeypatch.setattr(ssl_logic, "_certbot", fake_certbot)
+    # Existing vhost tests assume every domain has DNS.
+    from types import SimpleNamespace as _NS
+    import socket
+    monkeypatch.setattr(
+        ssl_logic, "socket",
+        _NS(getaddrinfo=lambda *a, **k: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.10", 0))],
+            SOCK_STREAM=socket.SOCK_STREAM),
+    )
     monkeypatch.setattr(ssl_logic, "_reload_nginx", lambda: reloads.append(True))
     return SimpleNamespace(
         sites=sites, conf_d=conf_d, live=live, calls=calls, reloads=reloads,
