@@ -257,6 +257,39 @@ class RestoreExecuteRequest(BaseModel):
     restore_database: bool = True
     wp_search_replace: bool = False
     proxy_port: Optional[StrictInt] = None
+    keep_custom_nginx: Optional[bool] = None
+
+
+class RestoreVhostPreviewRequest(BaseModel):
+    domain: str = Field(..., min_length=3, max_length=253)
+    aliases: Optional[List[str]] = None
+    php_version: Optional[str] = None
+    target_root: Optional[str] = None
+    proxy_port: Optional[StrictInt] = None
+
+
+@router.post("/sites/restore/upload/{upload_id}/vhost-preview")
+async def restore_vhost_preview(
+    upload_id: str,
+    req: RestoreVhostPreviewRequest,
+    user: Dict[str, Any] = Depends(require_admin),
+) -> Dict[str, Any]:
+    """Preview the Nginx vhost that restore would write, with and without the backup's custom rules."""
+    try:
+        plan = await asyncio.to_thread(
+            site_restore.preview_vhost_plan,
+            upload_id,
+            domain=req.domain,
+            aliases=req.aliases,
+            php_version=req.php_version,
+            target_root=req.target_root,
+            proxy_port=req.proxy_port,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"status": "success", "plan": plan}
 
 
 @router.post("/sites/restore/upload/init")
@@ -399,6 +432,7 @@ async def restore_execute(
             restore_database=req.restore_database,
             wp_search_replace=req.wp_search_replace,
             proxy_port=req.proxy_port,
+            keep_custom_nginx=req.keep_custom_nginx,
             user=user,
         )
 
@@ -416,7 +450,7 @@ async def restore_execute(
         target=clean_domain,
         actor=actor,
         actor_id=user.get("id"),
-        meta={"job_id": job.id, "restore_database": req.restore_database},
+        meta={"job_id": job.id, "restore_database": req.restore_database, "keep_custom_nginx": req.keep_custom_nginx},
     )
     return {"status": "success", "job_id": job.id}
 
