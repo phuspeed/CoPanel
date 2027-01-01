@@ -6,7 +6,10 @@ import ipaddress
 import os
 import re
 import shutil
+import socket
 import subprocess
+import threading
+import time
 from pathlib import Path
 from typing import List, Dict, Any, Optional
 
@@ -169,6 +172,76 @@ def _covers(sans: List[str], name: str) -> bool:
     return "." in name and ("*." + name.split(".", 1)[1]) in sans
 
 
+DNS_TIMEOUT_SECONDS = 3.0
+
+
+def _resolve_dns_names(names: List[str]) -> Dict[str, bool]:
+    """Check whether each name resolves, regardless of the address it resolves to.
+
+    A proxied domain (for example behind Cloudflare) resolves to the proxy and
+    can still complete Let's Encrypt's HTTP-01 challenge.
+    """
+    unique = _unique(names)
+    resolved: Dict[str, bool] = {name: False for name in unique}
+    pending = list(reversed(unique))
+    lock = threading.Lock()
+
+    def worker():
+        while True:
+            with lock:
+                if not pending:
+                    return
+                name = pending.pop()
+            # Existing wildcard certificates: check the base domain.
+            host = name[2:] if name.startswith("*.") else name
+            try:
+                ok = bool(socket.getaddrinfo(host, None, type=socket.SOCK_STREAM))
+            except (OSError, UnicodeError, ValueError):
+                ok = False
+            with lock:
+                resolved[name] = ok
+
+    deadline = time.monotonic() + DNS_TIMEOUT_SECONDS
+    threads = [
+        threading.Thread(target=worker, daemon=True, name="ssl-dns")
+        for _ in range(min(len(unique), 16))
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(max(0.0, deadline - time.monotonic()))
+    with lock:
+        return dict(resolved)
+
+
+def _existing_dns_note(cert_name: str, names: List[str]) -> str:
+    joined = ", ".join(names)
+    return (
+        f"Không thể phân giải DNS của {joined}; giữ nguyên các tên trong chứng chỉ {cert_name}. / "
+        f"Could not resolve {joined}; keeping all existing names in certificate {cert_name}."
+    )
+
+
+def _with_notes(result: dict, skipped: List[str], extra: Optional[List[str]] = None) -> dict:
+    notes = []
+    skipped = _unique(skipped)
+    if skipped:
+        joined = ", ".join(skipped)
+        notes.append(
+            f"Bỏ qua {joined} vì chưa có bản ghi DNS. / "
+            f"Skipped {joined}: no DNS record or DNS lookup timed out."
+        )
+        result = {**result, "skipped_domains": skipped}
+    notes.extend(extra or [])
+    if notes:
+        result = {
+            **result,
+            "notes": notes,
+            "message": " ".join([*notes, str(result.get("message", ""))]).strip(),
+        }
+    return result
+
+
 class SSLManager:
     @staticmethod
     def get_cert_expiry(cert_path: Path) -> str:
@@ -310,7 +383,7 @@ class SSLManager:
         return results
 
     @staticmethod
-    def _expansion_for_renewal(domain: str):
+    def _expansion_for_renewal(domain: str, dns_notes: Optional[dict] = None):
         """Resolve a renewal to its existing lineage and find names added to its vhost."""
         vhost = SSLManager.find_nginx_vhost_path(domain)
         linked, has_certs = _linked_certificates(vhost)
@@ -340,7 +413,22 @@ class SSLManager:
         missing = [name for name in vhost_names if not _covers(current, name)]
         if not missing:
             return cert_name, []
-        return cert_name, _unique([*current, *missing])
+        if dns_notes is None:
+            dns_notes = {}
+        dns_notes.setdefault("skipped", [])
+        dns_notes.setdefault("extra", [])
+        resolved = _resolve_dns_names([*current, *missing])
+        dns_notes["skipped"].extend(name for name in missing if not resolved.get(name))
+        broken = [name for name in current if not resolved.get(name)]
+        if broken:
+            # Never shrink an existing lineage during renewal.
+            dns_notes["extra"].append(_existing_dns_note(cert_name, broken))
+            dns_notes["fallback"] = True
+            return cert_name, []
+        additions = [name for name in missing if resolved.get(name)]
+        if not additions:
+            return cert_name, []
+        return cert_name, _unique([*current, *additions])
 
     @staticmethod
     def _expand_certificate(cert_name: str, domains: List[str]) -> subprocess.CompletedProcess:
@@ -361,6 +449,8 @@ class SSLManager:
 
         try:
             expansion_errors = []
+            skipped_dns: List[str] = []
+            dns_extra: List[str] = []
             try:
                 lineages = sorted(p.name for p in LETSENCRYPT_LIVE.iterdir() if p.is_dir())
             except OSError:
@@ -368,7 +458,11 @@ class SSLManager:
             for lineage in lineages:
                 if not _is_http_cert_domain(lineage) or not _has_lineage(lineage):
                     continue
-                cert_name, domains = SSLManager._expansion_for_renewal(lineage)
+                dns_notes = {}
+                cert_name, domains = SSLManager._expansion_for_renewal(lineage, dns_notes)
+                if cert_name == lineage:
+                    skipped_dns.extend(dns_notes.get("skipped", []))
+                    dns_extra.extend(dns_notes.get("extra", []))
                 if domains and cert_name == lineage:
                     try:
                         expanded = SSLManager._expand_certificate(cert_name, domains)
@@ -383,17 +477,17 @@ class SSLManager:
             # Run certbot renew
             res = _certbot(["renew", "--non-interactive"])
             if res.returncode != 0:
-                return {"status": "error", "message": f"Certbot renewal failed: {res.stderr or res.stdout}"}
+                return _with_notes({"status": "error", "message": f"Certbot renewal failed: {res.stderr or res.stdout}"}, skipped_dns, dns_extra)
 
             # Reload Nginx after a successful renewal
             _reload_nginx()
 
             if expansion_errors:
-                return {
+                return _with_notes({
                     "status": "error",
                     "message": "Could not add vhost domains to certificate: " + "; ".join(expansion_errors),
-                }
-            return {"status": "success", "message": "All Let's Encrypt certificates successfully renewed and Nginx reloaded."}
+                }, skipped_dns, dns_extra)
+            return _with_notes({"status": "success", "message": "All Let's Encrypt certificates successfully renewed and Nginx reloaded."}, skipped_dns, dns_extra)
         except Exception as e:
             return {"status": "error", "message": str(e)}
 
@@ -409,7 +503,8 @@ class SSLManager:
         except ValueError as exc:
             return {"status": "error", "message": str(exc)}
         try:
-            cert_name, domains = SSLManager._expansion_for_renewal(domain)
+            dns_notes = {}
+            cert_name, domains = SSLManager._expansion_for_renewal(domain, dns_notes)
             if domains:
                 res = SSLManager._expand_certificate(cert_name, domains)
             else:
@@ -417,10 +512,11 @@ class SSLManager:
                 if force:
                     args.append("--force-renewal")
                 res = _certbot(args)
+            skipped, extra = dns_notes.get("skipped", []), dns_notes.get("extra", [])
             if res.returncode != 0:
-                return {"status": "error", "message": f"Certbot renewal failed: {res.stderr or res.stdout}"}
+                return _with_notes({"status": "error", "message": f"Certbot renewal failed: {res.stderr or res.stdout}"}, skipped, extra)
             _reload_nginx()
-            return {"status": "success", "message": f"Certificate for {cert_name} renewed and Nginx reloaded."}
+            return _with_notes({"status": "success", "message": f"Certificate for {cert_name} renewed and Nginx reloaded."}, skipped, extra)
         except Exception as e:
             return {"status": "error", "message": str(e)}
 
@@ -463,6 +559,26 @@ class SSLManager:
             existing = _certificate_sans(cert_name)
             primary = cert_name if (cert_name in vhost_names or cert_name in existing or cert_name == domain) else domain
             domains = _unique([primary, domain, *vhost_names, *existing])
+            resolved = _resolve_dns_names(domains)
+            if not resolved.get(domain):
+                return {
+                    "status": "error",
+                    "message": (
+                        f"Không thể phân giải DNS của {domain}. Hãy kiểm tra bản ghi DNS (A, AAAA hoặc CNAME) rồi thử lại. / "
+                        f"Could not resolve {domain}. Check its DNS record (A, AAAA or CNAME) and try again."
+                    ),
+                }
+            broken = [name for name in existing if not resolved.get(name)]
+            if broken:
+                # Preserve the existing certificate rather than removing names from it.
+                return {
+                    "status": "error",
+                    "message": _existing_dns_note(cert_name, broken) + (
+                        " Hãy dùng Gia hạn để giữ chứng chỉ hiện tại. / Use Renew to keep the existing certificate."
+                    ),
+                }
+            skipped = [name for name in domains if name != domain and not resolved.get(name)]
+            domains = [name for name in domains if name not in skipped]
 
             # Generate cert via certbot
             res = _certbot([
@@ -472,14 +588,14 @@ class SSLManager:
                 "--agree-tos", "--non-interactive",
             ])
             if res.returncode != 0:
-                return {"status": "error", "message": f"Certbot execution failed: {res.stderr or res.stdout}"}
+                return _with_notes({"status": "error", "message": f"Certbot execution failed: {res.stderr or res.stdout}"}, skipped)
 
             # 2. Add to Nginx vhost
             cert_path = f"/etc/letsencrypt/live/{cert_name}/fullchain.pem"
             key_path = f"/etc/letsencrypt/live/{cert_name}/privkey.pem"
             SSLManager.enable_ssl_in_nginx_vhost(domain, cert_path, key_path)
 
-            return {"status": "success", "message": f"Certbot issued certificate for {', '.join(domains)} and configured Nginx successfully."}
+            return _with_notes({"status": "success", "message": f"Certbot issued certificate for {', '.join(domains)} and configured Nginx successfully."}, skipped)
         except Exception as e:
             return {"status": "error", "message": str(e)}
 

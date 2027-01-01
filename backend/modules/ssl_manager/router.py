@@ -4,11 +4,12 @@ Exposes FastAPI endpoints for managing SSL Certificates for domains.
 """
 from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException
-from core.auth import require_module
+from core.auth import require_admin, require_module
 from typing import Dict, Any, List
 from pydantic import BaseModel, Field
 from .logic import SSLManager
 from .auto_renew import AutoRenewManager
+from . import orphans
 
 router = APIRouter(dependencies=[Depends(require_module("ssl_manager"))])
 
@@ -59,18 +60,38 @@ class AutoRenewSettingsRequest(BaseModel):
     minute: int = Field(default=30, ge=0, le=59)
 
 
+_certificate_user = require_module("ssl_manager")
+
+
 @router.get("/certificates")
-def get_certificates() -> Dict[str, Any]:
+def get_certificates(user: Dict[str, Any] = Depends(_certificate_user)) -> Dict[str, Any]:
     """Retrieve all domains and active SSL statuses."""
     try:
-        certs = SSLManager.get_certificates()
+        listing = orphans.certificate_list(is_admin=user.get("role") == "superadmin")
         enriched = []
-        for cert in certs:
+        for cert in listing["rows"]:
             days_left = _expiry_to_days_left(cert.get("expiry", ""))
             enriched.append({**cert, "days_left": days_left})
-        return {"status": "success", "data": enriched}
+        response: Dict[str, Any] = {"status": "success", "data": enriched}
+        if listing["warning"]:
+            response["warning"] = listing["warning"]
+        return response
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.delete("/certificates/{cert_name}")
+def delete_certificate(
+    cert_name: str,
+    user: Dict[str, Any] = Depends(require_admin),
+) -> Dict[str, Any]:
+    """Delete a Let's Encrypt lineage only if no active Nginx configuration uses it."""
+    try:
+        return orphans.delete_orphan_certificate(cert_name)
+    except orphans.CertificateDeleteError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
 
 
 @router.post("/issue")

@@ -1,7 +1,8 @@
 /**
  * SSL Manager — Desktop sidebar shell, certificates, issue, custom, auto-renew.
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { responseText, sanitizeMessage, type Feedback, type Operation, type OrphanCertificate } from './components/feedback';
 import { useAppShellContext } from '../../core/hooks/useAppShellContext';
 import { useIsWindowedModule } from '../../core/shell/WindowViewportContext';
 import ModuleViewport from '../../core/shell/ModuleViewport';
@@ -17,6 +18,9 @@ interface Certificate {
   type: string;
   expiry: string;
   days_left?: number;
+  orphan?: boolean;
+  orphan_certificates?: OrphanCertificate[];
+  can_delete?: boolean;
 }
 
 interface AutoRenewStatus {
@@ -42,9 +46,12 @@ export default function SSLManagerDashboard() {
   const [certs, setCerts] = useState<Certificate[]>([]);
   const [autoRenew, setAutoRenew] = useState<AutoRenewStatus | null>(null);
   const [loading, setLoading] = useState(false);
-  const [renewing, setRenewing] = useState(false);
-  const [savingAuto, setSavingAuto] = useState(false);
-  const [msg, setMsg] = useState<{ text: string; isError: boolean } | null>(null);
+  const [msg, setMsg] = useState<Feedback | null>(null);
+  const busyRef = useRef(false);
+  const busy = msg?.status === 'running';
+  const [deleteCert, setDeleteCert] = useState<string | null>(null);
+  const [listWarning, setListWarning] = useState('');
+  const l = (vi: string, en: string) => language === 'vi' ? vi : en;
 
   const [certbotDomain, setCertbotDomain] = useState('');
   const [certbotEmail, setCertbotEmail] = useState('');
@@ -179,6 +186,7 @@ export default function SSLManagerDashboard() {
       if (res.ok) {
         const d = await res.json();
         if (d.data) setCerts(d.data);
+            setListWarning(typeof d.warning === 'string' ? sanitizeMessage(d.warning) : '');
       }
     } catch {
       /* ignore */
@@ -208,133 +216,115 @@ export default function SSLManagerDashboard() {
     fetchAutoRenew();
   }, [fetchCerts, fetchAutoRenew]);
 
-  const showMsg = (text: string, isError: boolean) => {
-    setMsg({ text, isError });
-    setTimeout(() => setMsg(null), 5000);
-  };
 
-  const handleRenewAll = async () => {
-    setRenewing(true);
+  const runOperation = async (
+    operation: Operation,
+    location: string,
+    url: string,
+    method: 'POST' | 'DELETE',
+    body?: Record<string, unknown>,
+    onSuccess?: () => void,
+  ) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    const progress: Record<Operation, string> = {
+      issue: l('Đang cấp chứng chỉ… (có thể mất 30–60 giây)', 'Issuing certificate… (may take 30–60 seconds)'),
+      renew: l('Đang gia hạn chứng chỉ… (có thể mất 30–60 giây)', 'Renewing certificate… (may take 30–60 seconds)'),
+      renewAll: l('Đang gia hạn tất cả chứng chỉ… (có thể mất 30–60 giây)', 'Renewing all certificates… (may take 30–60 seconds)'),
+      delete: l('Đang xóa chứng chỉ…', 'Deleting certificate…'),
+      custom: l('Đang lưu chứng chỉ tùy chỉnh…', 'Saving custom certificate…'),
+      auto: l('Đang lưu cài đặt tự gia hạn…', 'Saving auto-renew settings…'),
+    };
+    setMsg({ status: 'running', operation, location, text: progress[operation] });
     try {
-      const res = await fetch('/api/ssl_manager/renew', { method: 'POST', headers: authHeaders() });
-      const d = await res.json();
-      if (res.ok) {
-        showMsg(d.message || 'Renewed.', false);
-        fetchCerts();
-        fetchAutoRenew();
-      } else {
-        showMsg(d.detail || 'Renew failed', true);
-      }
-    } catch {
-      showMsg('Connection error', true);
-    } finally {
-      setRenewing(false);
-    }
-  };
-
-  const handleRenewDomain = async (domain: string) => {
-    setRenewing(true);
-    try {
-      const res = await fetch(`/api/ssl_manager/renew/${encodeURIComponent(domain)}`, {
-        method: 'POST',
-        headers: authHeaders(),
+      const res = await fetch(url, {
+        method,
+        headers: authHeaders(body !== undefined),
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
       });
-      const d = await res.json();
-      if (res.ok) {
-        showMsg(d.message || 'Renewed.', false);
-        fetchCerts();
+      const raw = await res.text();
+      let d: any = null;
+      try {
+        d = raw ? JSON.parse(raw) : null;
+      } catch {
+        d = null;
+      }
+      if (res.ok && d && d.status !== 'error') {
+        onSuccess?.();
+        await fetchCerts();
+        if (operation === 'auto' || operation === 'renewAll') await fetchAutoRenew();
+        setMsg({
+          status: 'success',
+          operation,
+          location,
+          text: typeof d.message === 'string' && d.message.trim()
+            ? sanitizeMessage(d.message)
+            : l('Thao tác đã hoàn tất.', 'Operation completed.'),
+        });
       } else {
-        showMsg(d.detail || 'Renew failed', true);
+        const fallback = l('Thao tác thất bại', 'Operation failed') + ' (HTTP ' + res.status + ').';
+        setMsg({ status: 'error', operation, location, text: responseText(d, fallback) });
       }
     } catch {
-      showMsg('Connection error', true);
-    } finally {
-      setRenewing(false);
-      setInlineDomain(null);
-    }
-  };
-
-  const handleIssue = async (domain: string, email: string) => {
-    try {
-      const res = await fetch('/api/ssl_manager/issue', {
-        method: 'POST',
-        headers: authHeaders(true),
-        body: JSON.stringify({ domain, email }),
+      setMsg({
+        status: 'error',
+        operation,
+        location,
+        text: l(
+          'Lỗi kết nối. Không xác định được kết quả; hãy kiểm tra lại danh sách chứng chỉ.',
+          'Connection error. The result is unknown; check the certificate list again.',
+        ),
       });
-      const d = await res.json();
-      if (res.ok) {
-        showMsg(d.message || 'Issued.', false);
-        fetchCerts();
-        setCertbotDomain('');
-        setCertbotEmail('');
-        setInlineDomain(null);
-      } else {
-        showMsg(d.detail || 'Issue failed', true);
-      }
-    } catch {
-      showMsg('Connection error', true);
+    } finally {
+      busyRef.current = false;
     }
   };
 
-  const handleCustom = async (e: React.FormEvent) => {
+  const handleRenewAll = () =>
+    runOperation('renewAll', tab, '/api/ssl_manager/renew', 'POST');
+
+  const handleRenewDomain = (domain: string) =>
+    runOperation('renew', 'modal', '/api/ssl_manager/renew/' + encodeURIComponent(domain), 'POST');
+
+  const handleIssue = (domain: string, email: string, location: 'modal' | 'issue') =>
+    runOperation('issue', location, '/api/ssl_manager/issue', 'POST', { domain, email }, () => {
+      setCertbotDomain('');
+      setCertbotEmail('');
+    });
+
+  const handleCustom = (e: React.FormEvent) => {
     e.preventDefault();
-    try {
-      const res = await fetch('/api/ssl_manager/custom', {
-        method: 'POST',
-        headers: authHeaders(true),
-        body: JSON.stringify({
-          domain: customDomain,
-          private_key: customPrivateKey,
-          certificate: customCertificate,
-        }),
-      });
-      const d = await res.json();
-      if (res.ok) {
-        showMsg(d.message || 'Saved.', false);
-        fetchCerts();
+    void runOperation(
+      'custom', 'custom', '/api/ssl_manager/custom', 'POST',
+      { domain: customDomain, private_key: customPrivateKey, certificate: customCertificate },
+      () => {
         setCustomDomain('');
         setCustomPrivateKey('');
         setCustomCertificate('');
-      } else {
-        showMsg(d.detail || 'Failed', true);
-      }
-    } catch {
-      showMsg('Connection error', true);
-    }
+      },
+    );
   };
 
-  const handleSaveAutoRenew = async () => {
-    setSavingAuto(true);
-    try {
-      const res = await fetch('/api/ssl_manager/auto_renew', {
-        method: 'POST',
-        headers: authHeaders(true),
-        body: JSON.stringify({ enabled: autoEnabled, hour: autoHour, minute: autoMinute }),
-      });
-      const d = await res.json();
-      if (res.ok) {
-        showMsg(d.message || 'Saved.', false);
-        fetchAutoRenew();
-      } else {
-        showMsg(d.detail || 'Save failed', true);
-      }
-    } catch {
-      showMsg('Connection error', true);
-    } finally {
-      setSavingAuto(false);
-    }
-  };
+  const handleSaveAutoRenew = () =>
+    runOperation('auto', 'auto_renew', '/api/ssl_manager/auto_renew', 'POST', {
+      enabled: autoEnabled,
+      hour: autoHour,
+      minute: autoMinute,
+    });
 
   const openAction = (cert: Certificate) => {
+    if (busyRef.current) return;
+    setMsg(null);
     if (cert.active && cert.type === "Let's Encrypt") {
       setInlineMode('renew');
       setInlineDomain(cert.domain);
     } else {
       setInlineMode('issue');
       setInlineDomain(cert.domain);
-      setInlineEmail(certbotEmail || `admin@${cert.domain}`);
+      setInlineEmail(certbotEmail || 'admin@' + cert.domain);
     }
   };
+
 
   const card = cn(
     'rounded-2xl border p-5 shadow-sm',
@@ -349,8 +339,63 @@ export default function SSLManagerDashboard() {
 
   const expiringCount = certs.filter((c) => c.active && (c.days_left ?? 99) <= 30).length;
 
+  const renderFeedback = (location: string) => {
+    if (!msg || msg.location !== location) return null;
+    const running = msg.status === 'running';
+    const success = msg.status === 'success';
+    return (
+      <div
+        role={msg.status === 'error' ? 'alert' : 'status'}
+        aria-live={msg.status === 'error' ? 'assertive' : 'polite'}
+        className={cn(
+          'my-4 p-3 border rounded-xl text-xs flex items-start gap-2 max-h-60 overflow-y-auto',
+          running
+            ? isDark ? 'border-blue-500/30 text-blue-300 bg-blue-950/20' : 'border-blue-200 text-blue-700 bg-blue-50'
+            : success
+              ? isDark ? 'border-emerald-500/30 text-emerald-300 bg-emerald-950/30' : 'border-emerald-200 text-emerald-700 bg-emerald-50'
+              : isDark ? 'border-red-500/30 text-red-300 bg-red-950/30' : 'border-red-200 text-red-700 bg-red-50',
+        )}
+      >
+        {running ? <Icons.Loader className="w-4 h-4 shrink-0 animate-spin" /> :
+          success ? <Icons.CheckCircle2 className="w-4 h-4 shrink-0" /> :
+          <Icons.AlertCircle className="w-4 h-4 shrink-0" />}
+        <div className="min-w-0 flex-1">
+          <p className="font-bold">{running ? msg.text : success ? l('Thành công', 'Success') : l('Lỗi', 'Error')}</p>
+          {!running && <p className="mt-1 whitespace-pre-wrap break-words">{msg.text}</p>}
+        </div>
+      </div>
+    );
+  };
+
+  const spinner = (operation: Operation, location: string) =>
+    busy && msg?.operation === operation && msg.location === location
+      ? <Icons.Loader className="inline-block w-3.5 h-3.5 mr-1 shrink-0 animate-spin" />
+      : null;
+
+  const renderDeleteButton = (name: string) => (
+    <button
+      type="button"
+      disabled={busy}
+      onClick={() => {
+        if (busyRef.current) return;
+        setMsg(null);
+        setDeleteCert(name);
+      }}
+      className={cn('inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-[0.6875rem] font-bold border transition disabled:opacity-50 disabled:cursor-not-allowed', isDark ? 'border-red-800 bg-red-950/40 text-red-400 hover:bg-red-900/40' : 'border-red-200 bg-red-50 text-red-700 hover:bg-red-100')}
+    >
+      <Icons.Trash2 className="w-3.5 h-3.5" />
+      {l('Xóa', 'Delete')}
+    </button>
+  );
+
   const renderCertificates = () => (
     <div className="space-y-4">
+      {renderFeedback('certificates')}
+      {listWarning && (
+        <div role="alert" className={cn('p-3 border rounded-xl text-xs', isDark ? 'border-amber-500/30 text-amber-300' : 'border-amber-200 text-amber-700')}>
+          {listWarning}
+        </div>
+      )}
       {loading && certs.length === 0 ? (
         <div className="flex items-center gap-2 text-xs text-slate-400">
           <Icons.Loader className="w-4 h-4 animate-spin text-teal-500" /> {tr.loading}
@@ -370,11 +415,27 @@ export default function SSLManagerDashboard() {
             <tbody className={cn('divide-y font-mono', isDark ? 'divide-slate-800 text-slate-200' : 'divide-slate-100 text-slate-700')}>
               {certs.map((cert) => (
                 <tr key={cert.domain} className={isDark ? 'hover:bg-slate-800/30' : 'hover:bg-slate-50'}>
-                  <td className="p-3 font-bold text-teal-500">{cert.domain}</td>
+                  <td className="p-3 font-bold text-teal-500">
+                    {cert.domain}
+                    {(cert.orphan_certificates || []).filter((item) => !item.is_primary).map((item) => (
+                      <div key={item.name} className="mt-2 flex flex-wrap items-center gap-2 font-normal">
+                        <span className="break-all">{item.name}</span>
+                        <span className="px-2 py-0.5 rounded border border-amber-500/30 text-amber-500 bg-amber-500/10 text-[0.625rem] font-bold">
+                          {l('Không dùng', 'Unused')}
+                        </span>
+                        {cert.can_delete && renderDeleteButton(item.name)}
+                      </div>
+                    ))}
+                  </td>
                   <td className="p-3">
                     <span className={cn('px-2 py-0.5 rounded border text-[0.625rem] font-bold uppercase', cert.active ? 'border-emerald-500/30 text-emerald-500 bg-emerald-500/10' : 'border-red-500/30 text-red-500 bg-red-500/10')}>
                       {cert.active ? tr.secured : tr.noSsl}
                     </span>
+                    {cert.orphan && (
+                      <span className="ml-1 px-2 py-0.5 rounded border border-amber-500/30 text-amber-500 bg-amber-500/10 text-[0.625rem] font-bold whitespace-nowrap">
+                        {l('Không dùng', 'Unused')}
+                      </span>
+                    )}
                   </td>
                   <td className="p-3">{cert.type}</td>
                   <td className="p-3">
@@ -384,13 +445,19 @@ export default function SSLManagerDashboard() {
                     </span>
                   </td>
                   <td className="p-3 text-center">
+                    <div className="flex items-center justify-center gap-2">
                     <button
                       type="button"
                       onClick={() => openAction(cert)}
+                      disabled={busy}
                       className={cn('px-3 py-1.5 rounded-lg text-[0.6875rem] font-bold border transition', isDark ? 'border-teal-800 bg-teal-950/40 text-teal-400 hover:bg-teal-900/40' : 'border-teal-200 bg-teal-50 text-teal-700 hover:bg-teal-100')}
                     >
                       {cert.active && cert.type === "Let's Encrypt" ? tr.renewBtn : tr.issueBtn}
                     </button>
+                    {cert.can_delete && (cert.orphan_certificates || []).filter((item) => item.is_primary).map((item) => (
+                      <span key={item.name}>{renderDeleteButton(item.name)}</span>
+                    ))}
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -408,7 +475,7 @@ export default function SSLManagerDashboard() {
       className="space-y-4"
       onSubmit={(e) => {
         e.preventDefault();
-        handleIssue(certbotDomain, certbotEmail);
+        handleIssue(certbotDomain, certbotEmail, 'issue');
       }}
     >
       <Field label={tr.domain} isDark={isDark}>
@@ -417,9 +484,10 @@ export default function SSLManagerDashboard() {
       <Field label={tr.email} isDark={isDark}>
         <input type="email" value={certbotEmail} onChange={(e) => setCertbotEmail(e.target.value)} className={inputCls} placeholder="admin@example.com" required />
       </Field>
-      <button type="submit" className="px-4 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-sm font-bold flex items-center gap-2">
-        <Icons.Zap className="w-4 h-4" /> {tr.issueBtn}
-      </button>
+      <button type="submit" disabled={busy} className="px-4 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-sm font-bold flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed">
+        {busy && msg?.operation === 'issue' && msg.location === 'issue' ? <Icons.Loader className="w-4 h-4 animate-spin" /> : <Icons.Zap className="w-4 h-4" />} {tr.issueBtn}
+        </button>
+        {renderFeedback('issue')}
     </form>
   );
 
@@ -434,9 +502,10 @@ export default function SSLManagerDashboard() {
       <Field label="Private key" isDark={isDark}>
         <textarea value={customPrivateKey} onChange={(e) => setCustomPrivateKey(e.target.value)} rows={4} className={cn(inputCls, 'font-mono resize-none')} required />
       </Field>
-      <button type="submit" className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-sm font-bold flex items-center gap-2">
-        <Icons.Save className="w-4 h-4" /> Save
-      </button>
+      <button type="submit" disabled={busy} className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-sm font-bold flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed">
+        {busy && msg?.operation === 'custom' ? <Icons.Loader className="w-4 h-4 animate-spin" /> : <Icons.Save className="w-4 h-4" />} Save
+        </button>
+        {renderFeedback('custom')}
     </form>
   );
 
@@ -451,7 +520,7 @@ export default function SSLManagerDashboard() {
         </div>
         <button
           type="button"
-          onClick={() => setAutoEnabled((v) => !v)}
+          disabled={busy} onClick={() => setAutoEnabled((v) => !v)}
           className={cn('relative w-11 h-6 rounded-full transition', autoEnabled ? 'bg-emerald-600' : isDark ? 'bg-slate-700' : 'bg-slate-300')}
         >
           <span className={cn('absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition', autoEnabled ? 'left-[22px]' : 'left-0.5')} />
@@ -460,10 +529,10 @@ export default function SSLManagerDashboard() {
 
       <div className="grid grid-cols-2 gap-3 max-w-xs">
         <Field label="Hour (0-23)" isDark={isDark}>
-          <input type="number" min={0} max={23} value={autoHour} onChange={(e) => setAutoHour(Number(e.target.value))} className={inputCls} />
+          <input disabled={busy} type="number" min={0} max={23} value={autoHour} onChange={(e) => setAutoHour(Number(e.target.value))} className={inputCls} />
         </Field>
         <Field label="Minute (0-59)" isDark={isDark}>
-          <input type="number" min={0} max={59} value={autoMinute} onChange={(e) => setAutoMinute(Number(e.target.value))} className={inputCls} />
+          <input disabled={busy} type="number" min={0} max={59} value={autoMinute} onChange={(e) => setAutoMinute(Number(e.target.value))} className={inputCls} />
         </Field>
       </div>
 
@@ -485,21 +554,23 @@ export default function SSLManagerDashboard() {
         <button
           type="button"
           onClick={handleSaveAutoRenew}
-          disabled={savingAuto}
+          disabled={busy}
           className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-bold disabled:opacity-50"
         >
-          {savingAuto ? tr.saving : tr.saveAuto}
+          {spinner('auto', 'auto_renew')}
+          {busy && msg?.operation === 'auto' ? tr.saving : tr.saveAuto}
         </button>
         <button
           type="button"
           onClick={handleRenewAll}
-          disabled={renewing}
-          className={cn('px-4 py-2.5 rounded-xl border text-sm font-bold flex items-center gap-2', isDark ? 'border-slate-700 text-slate-300' : 'border-slate-200 text-slate-600')}
+          disabled={busy}
+          className={cn('px-4 py-2.5 rounded-xl border text-sm font-bold flex items-center gap-2 disabled:opacity-50', isDark ? 'border-slate-700 text-slate-300' : 'border-slate-200 text-slate-600')}
         >
-          {renewing ? <Icons.Loader className="w-4 h-4 animate-spin" /> : <Icons.RefreshCw className="w-4 h-4" />}
-          {renewing ? tr.renewing : tr.renewAll}
+          {busy && msg?.operation === 'renewAll' ? <Icons.Loader className="w-4 h-4 animate-spin" /> : <Icons.RefreshCw className="w-4 h-4" />}
+          {busy && msg?.operation === 'renewAll' ? tr.renewing : tr.renewAll}
         </button>
       </div>
+      {renderFeedback('auto_renew')}
     </div>
   );
 
@@ -512,7 +583,11 @@ export default function SSLManagerDashboard() {
         sidebar={
           <SslManagerSidebar
             tab={tab}
-            onTab={setTab}
+            onTab={(next) => {
+              if (busyRef.current || next === tab) return;
+              setMsg(null);
+              setTab(next);
+            }}
             isDark={isDark}
             labels={labels}
             title={tr.title}
@@ -533,21 +608,14 @@ export default function SSLManagerDashboard() {
                 <button
                   type="button"
                   onClick={handleRenewAll}
-                  disabled={renewing}
+                  disabled={busy}
                   className="shrink-0 flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold disabled:opacity-50"
                 >
-                  <Icons.RefreshCw className={cn('w-4 h-4', renewing && 'animate-spin')} />
-                  {tr.renewAll}
+                  {busy && msg?.operation === 'renewAll' ? <Icons.Loader className="w-4 h-4 animate-spin" /> : <Icons.RefreshCw className="w-4 h-4" />}
+                  {busy && msg?.operation === 'renewAll' ? tr.renewing : tr.renewAll}
                 </button>
               )}
             </header>
-
-            {msg && (
-              <div className={cn('mb-4 p-3 border rounded-xl text-xs flex items-center gap-2', msg.isError ? 'border-red-500/30 text-red-400 bg-red-950/20' : 'border-teal-500/30 text-teal-300 bg-teal-950/20')}>
-                {msg.isError ? <Icons.AlertCircle className="w-4 h-4" /> : <Icons.CheckCircle2 className="w-4 h-4" />}
-                {msg.text}
-              </div>
-            )}
 
             <div className={card}>
               {tab === 'certificates' && renderCertificates()}
@@ -561,32 +629,91 @@ export default function SSLManagerDashboard() {
 
       <WindowModal
         open={!!inlineDomain}
-        onClose={() => setInlineDomain(null)}
+        onClose={() => {
+          if (busyRef.current) return;
+          setInlineDomain(null);
+          setMsg(null);
+        }}
         title={inlineMode === 'renew' ? tr.confirmRenew : tr.confirmIssue}
         maxWidth="sm"
       >
         <div className="space-y-4 p-4">
-          <p className={cn('font-mono text-sm font-bold', isDark ? 'text-teal-400' : 'text-teal-600')}>{inlineDomain}</p>
+          <p className={cn('font-mono text-sm font-bold break-all', isDark ? 'text-teal-400' : 'text-teal-600')}>{inlineDomain}</p>
           {inlineMode === 'issue' && (
             <Field label={tr.email} isDark={isDark}>
-              <input type="email" value={inlineEmail} onChange={(e) => setInlineEmail(e.target.value)} className={inputCls} required />
+              <input type="email" value={inlineEmail} onChange={(e) => setInlineEmail(e.target.value)} className={inputCls} required disabled={busy || (msg?.location === 'modal' && msg.status === 'success')} />
             </Field>
           )}
+          {renderFeedback('modal')}
           <div className="flex justify-end gap-2 border-t pt-3">
-            <button type="button" onClick={() => setInlineDomain(null)} className={cn('px-3 py-2 rounded-xl text-xs font-bold border', isDark ? 'border-slate-700' : 'border-slate-200')}>
-              {tr.cancel}
+            <button type="button" disabled={busy} onClick={() => { if (!busyRef.current) { setInlineDomain(null); setMsg(null); } }} className={cn('px-3 py-2 rounded-xl text-xs font-bold border disabled:opacity-50', isDark ? 'border-slate-700' : 'border-slate-200')}>
+              {msg?.location === 'modal' && msg.status === 'success' ? l('Đóng', 'Close') : tr.cancel}
             </button>
+            {!(msg?.location === 'modal' && msg.status === 'success') && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  if (!inlineDomain || busyRef.current) return;
+                  if (inlineMode === 'renew') void handleRenewDomain(inlineDomain);
+                  else void handleIssue(inlineDomain, inlineEmail, 'modal');
+                }}
+                className="inline-flex items-center px-3 py-2 rounded-xl bg-teal-600 text-white text-xs font-bold disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {spinner(inlineMode, 'modal')}
+                {inlineMode === 'renew' ? tr.renewBtn : tr.issueBtn}
+              </button>
+            )}
+          </div>
+        </div>
+      </WindowModal>
+
+      <WindowModal
+        open={!!deleteCert}
+        onClose={() => {
+          if (busyRef.current) return;
+          setDeleteCert(null);
+          setMsg(null);
+        }}
+        title={l('Xác nhận xóa chứng chỉ', 'Confirm certificate deletion')}
+        maxWidth="sm"
+      >
+        <div className="space-y-4 p-4">
+          <p className={cn('font-mono text-sm font-bold break-all', isDark ? 'text-red-400' : 'text-red-600')}>{deleteCert}</p>
+          <p className="text-xs">
+            {l(
+              'Xóa chứng chỉ Let\'s Encrypt không còn được Nginx sử dụng này? Chứng chỉ và khóa riêng sẽ bị xóa khỏi máy chủ.',
+              'Delete this Let\'s Encrypt certificate that Nginx no longer uses? The certificate and its private key will be removed from the server.',
+            )}
+          </p>
+          {renderFeedback('delete')}
+          <div className="flex justify-end gap-2 border-t pt-3">
             <button
               type="button"
+              disabled={busy}
               onClick={() => {
-                if (!inlineDomain) return;
-                if (inlineMode === 'renew') handleRenewDomain(inlineDomain);
-                else handleIssue(inlineDomain, inlineEmail);
+                if (busyRef.current) return;
+                setDeleteCert(null);
+                setMsg(null);
               }}
-              className="px-3 py-2 rounded-xl bg-teal-600 text-white text-xs font-bold"
+              className={cn('px-3 py-2 rounded-xl text-xs font-bold border disabled:opacity-50', isDark ? 'border-slate-700' : 'border-slate-200')}
             >
-              {inlineMode === 'renew' ? tr.renewBtn : tr.issueBtn}
+              {msg?.location === 'delete' && msg.status === 'success' ? l('Đóng', 'Close') : tr.cancel}
             </button>
+            {!(msg?.location === 'delete' && msg.status === 'success') && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  if (!deleteCert || busyRef.current) return;
+                  void runOperation('delete', 'delete', '/api/ssl_manager/certificates/' + encodeURIComponent(deleteCert), 'DELETE');
+                }}
+                className="inline-flex items-center px-3 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-bold disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {spinner('delete', 'delete')}
+                {l('Xóa', 'Delete')}
+              </button>
+            )}
           </div>
         </div>
       </WindowModal>
