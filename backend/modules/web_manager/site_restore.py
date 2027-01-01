@@ -28,7 +28,7 @@ from core.jobs import JobCancelled
 from core.paths import config_dir
 from core.validators import validate_doc_root, validate_domain
 
-from . import logic, nginx_conf, ownership, site_ops
+from . import logic, nginx_conf, nginx_vhost_merge, ownership, site_ops
 
 logger = logging.getLogger(__name__)
 
@@ -1122,13 +1122,20 @@ def generate_nginx_vhost(
             "    location / {\n"
             "        try_files $uri $uri/ /index.php?$query_string;\n"
             "    }\n\n"
-            "    location ~ \\.php$ {\n"
+            + (
+                "    location ~* /wp-content/uploads/.*\\.php$ {\n"
+                "        deny all;\n"
+                "    }\n\n"
+                if site_type == "wordpress"
+                else ""
+            )
+            + "    location ~ \\.php$ {\n"
             "        include fastcgi_params;\n"
             f"        fastcgi_pass unix:{sock};\n"
             "        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;\n"
             "        fastcgi_read_timeout 300;\n"
             "    }\n\n"
-            "    location ~ /\\.ht {\n"
+            + "    location ~ /\\.(?!well-known) {\n"
             "        deny all;\n"
             "    }\n"
             "}\n"
@@ -1148,6 +1155,142 @@ def generate_nginx_vhost(
     )
 
 
+
+# ---- custom nginx rules from the backup --------------------------------------
+
+def read_backup_vhost(archive_path: Path) -> Tuple[str, str]:
+    """Return (engine, text) of the vhost stored in the backup, or ('', '')."""
+    try:
+        with tarfile.open(archive_path, "r:*") as tar:
+            for member in tar:
+                clean = _validate_member_relpath(member.name, "")
+                if not clean or not clean.startswith("vhost/") or not member.isfile():
+                    continue
+                if member.size > MAX_META_MEMBER_BYTES:
+                    continue
+                parts = clean.split("/")
+                engine = parts[1] if len(parts) >= 3 and parts[1] in ("nginx", "apache") else "nginx"
+                fh = tar.extractfile(member)
+                if fh is None:
+                    continue
+                return engine, fh.read(MAX_META_MEMBER_BYTES).decode("utf-8", errors="ignore")
+    except Exception:
+        pass
+    return "", ""
+
+
+def _server_names(domain: str, aliases: List[str]) -> str:
+    names = [domain]
+    for alias in aliases:
+        clean = alias.strip().lower()
+        if clean and clean not in names:
+            try:
+                validate_domain(clean)
+                names.append(clean)
+            except ValueError:
+                continue
+    if not domain.startswith("www.") and f"www.{domain}" not in names:
+        names.append(f"www.{domain}")
+    return " ".join(names)
+
+
+def plan_vhost(
+    archive_path: Path,
+    *,
+    domain: str,
+    aliases: Optional[List[str]],
+    doc_root: str,
+    site_type: str,
+    php_version: Optional[str],
+    proxy_port: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Return the clean template and, when possible, the merged vhost with custom rules."""
+    alias_list = aliases if aliases is not None else []
+    sock = logic.ensure_php_fpm_socket(php_version) if php_version else None
+    template = generate_nginx_vhost(
+        domain=domain,
+        aliases=alias_list,
+        doc_root=doc_root,
+        site_type=site_type,
+        php_version=php_version,
+        php_socket=sock,
+        proxy_port=proxy_port,
+    )
+    engine, source = read_backup_vhost(archive_path)
+    plan: Dict[str, Any] = {
+        "template": template,
+        "source_engine": engine,
+        "has_source_vhost": bool(source.strip()),
+        "merged": None,
+    }
+    if engine == "apache":
+        plan["merged"] = nginx_vhost_merge.MergeResult(
+            False, template, False, reason="The backup vhost is an Apache config; the Nginx template is used."
+        ).as_dict()
+        return plan
+    php_block = ""
+    if sock:
+        php_block = (
+            "location ~ \\.php$ {\n"
+            "    include fastcgi_params;\\n"
+            f"    fastcgi_pass unix:{sock};\\n"
+            "    fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;\\n"
+            "    fastcgi_read_timeout 300;\\n"
+            "}"
+        )
+    header = ["    listen 80;", f"    server_name {_server_names(domain, alias_list)};"]
+    if not (site_type == "proxy" and proxy_port):
+        header.append(f"    root {doc_root};")
+    merged = nginx_vhost_merge.build_merged_vhost(
+        source,
+        header_lines=header,
+        template_text=template,
+        template_php_block=php_block,
+        php_socket=sock,
+        site_type=site_type,
+    )
+    plan["merged"] = merged.as_dict()
+    return plan
+
+
+def preview_vhost_plan(
+    upload_id: str,
+    *,
+    domain: str,
+    aliases: Optional[List[str]] = None,
+    php_version: Optional[str] = None,
+    target_root: Optional[str] = None,
+    proxy_port: Optional[int] = None,
+) -> Dict[str, Any]:
+    archive_path, _meta, meta = _load_meta(upload_id)
+    if not meta.get("completed"):
+        raise ValueError("Upload is not yet complete.")
+    preview = meta.get("preview") or inspect_archive(archive_path)
+    clean_domain = validate_domain(domain)
+    site_type = preview["site_type"]
+    chosen = None
+    if site_type in ("wordpress", "laravel", "php"):
+        installed = _installed_php_fpm_versions()
+        chosen = (php_version or preview.get("default_php_version") or "").strip() or None
+        if chosen not in installed:
+            chosen = _default_target_php(installed)
+    raw_root = (target_root or "").strip() or f"/var/www/{clean_domain}"
+    resolved_root = validate_doc_root(raw_root)
+    docroot_rel = (preview.get("docroot_rel") or "").strip("/")
+    doc_root_path = (Path(resolved_root) / docroot_rel) if docroot_rel else Path(resolved_root)
+    plan = plan_vhost(
+        archive_path,
+        domain=clean_domain,
+        aliases=aliases,
+        doc_root=str(doc_root_path),
+        site_type=site_type,
+        php_version=chosen,
+        proxy_port=proxy_port or (preview.get("vhost_hints") or {}).get("proxy_port"),
+    )
+    merged = plan["merged"] or {}
+    plan["default_keep_custom"] = bool(merged.get("ok") and merged.get("custom_detected"))
+    return plan
+
 # ---- full restore execution with rollback ------------------------------------
 
 def execute_restore(
@@ -1161,6 +1304,7 @@ def execute_restore(
     restore_database: bool = True,
     wp_search_replace: bool = False,
     proxy_port: Optional[int] = None,
+    keep_custom_nginx: Optional[bool] = None,
     user: Dict[str, Any],
 ) -> Dict[str, Any]:
     """Run the full site restore with rollback on any error."""
@@ -1292,7 +1436,8 @@ def execute_restore(
 
         # 5. Regenerate Nginx vhost from THIS server's template and reload
         job.update(progress=90, message="Creating Nginx virtual host")
-        vhost_text = generate_nginx_vhost(
+        vhost_plan = plan_vhost(
+            archive_path,
             domain=clean_domain,
             aliases=aliases if aliases is not None else [],
             doc_root=str(doc_root_path),
@@ -1300,13 +1445,26 @@ def execute_restore(
             php_version=chosen_php,
             proxy_port=proxy_port or (preview.get("vhost_hints") or {}).get("proxy_port"),
         )
+        merged_plan = vhost_plan.get("merged") or {}
+        use_custom = (
+            bool(merged_plan.get("ok"))
+            and (bool(merged_plan.get("custom_detected")) if keep_custom_nginx is None else bool(keep_custom_nginx))
+        )
+        vhost_text = merged_plan["vhost"] if use_custom else vhost_plan["template"]
+        vhost_mode = "custom" if use_custom else "template"
         Path(vhost_path).write_text(vhost_text, encoding="utf-8")
         if np.style != "rhel":
             logic.enable_nginx_site(np, vhost_filename)
         created_vhost = True
 
-        if not logic.IS_WINDOWS:
-            job.update(progress=95, message="Testing and reloading Nginx")
+        if keep_custom_nginx and not merged_plan.get("ok"):
+            notes.append("Custom Nginx rules were requested but could not be used: " + str(merged_plan.get("reason") or "unknown"))
+        if use_custom:
+            job.log("Wrote Nginx vhost with custom rules from the backup")
+        else:
+            job.log("Wrote Nginx vhost from this server's template")
+
+        def _test_and_reload() -> None:
             try:
                 logic.nginx_reload_test()
             except subprocess.CalledProcessError as exc:
@@ -1320,6 +1478,22 @@ def execute_restore(
                         raise RuntimeError(f"Nginx configuration test failed: {detail2}") from exc2
                 else:
                     raise RuntimeError(f"Nginx configuration test failed: {detail}") from exc
+
+        if not logic.IS_WINDOWS:
+            job.update(progress=95, message="Testing and reloading Nginx")
+            try:
+                _test_and_reload()
+            except RuntimeError as ngx_exc:
+                if vhost_mode != "custom":
+                    raise
+                job.log(f"Merged Nginx vhost failed nginx -t ({ngx_exc}); falling back to the clean template", level="warning")
+                Path(vhost_path).write_text(vhost_plan["template"], encoding="utf-8")
+                vhost_mode = "template_fallback"
+                notes.append(
+                    "The Nginx config with custom rules from the backup failed nginx -t, so the clean template was used. "
+                    "Review the original rules and add them manually if needed."
+                )
+                _test_and_reload()
             job.log("Nginx configuration tested and reloaded")
 
     except BaseException as exc:
@@ -1351,7 +1525,13 @@ def execute_restore(
     source_php = preview.get("source_php_version")
     if chosen_php and source_php and source_php != chosen_php:
         notes.append(f"Source backup used PHP {source_php}; restored with PHP {chosen_php}.")
-    if (preview.get("vhost_hints") or {}).get("custom_locations"):
+    if vhost_mode == "custom":
+        notes.append("Custom Nginx rules from the backup were kept (PHP socket remapped to this server).")
+        for item in merged_plan.get("notes") or []:
+            notes.append(item)
+    elif vhost_mode == "template" and (merged_plan.get("custom_detected")):
+        notes.append("Custom Nginx rules from the backup were not applied (option disabled); the clean template was used.")
+    elif (preview.get("vhost_hints") or {}).get("custom_locations") and vhost_mode != "custom":
         notes.append(
             "Original Nginx vhost had custom locations ("
             + ", ".join(preview["vhost_hints"]["custom_locations"][:5])
@@ -1361,6 +1541,7 @@ def execute_restore(
     raw_result: Dict[str, Any] = {
         "domain": clean_domain,
         "vhost": vhost_filename,
+        "vhost_mode": vhost_mode,
         "site_folder": resolved_root,
         "document_root": str(doc_root_path),
         "site_type": site_type,

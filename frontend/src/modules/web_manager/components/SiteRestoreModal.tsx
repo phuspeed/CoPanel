@@ -131,6 +131,14 @@ const TEXT = {
     cancel: 'Cancel',
     done: 'Done',
     invalidExt: 'Please select a .tar.gz or .tgz backup archive.',
+    keepCustomNginx: 'Keep custom Nginx rules from the backup',
+    nginxPreview: 'Preview of the Nginx vhost that will be written',
+    nginxKept: 'Kept',
+    nginxDropped: 'Dropped / replaced',
+    nginxChanged: 'Changed',
+    nginxNoCustom: 'No custom Nginx rules were found in the backup; the server template will be used.',
+    nginxUnavailable: 'Custom Nginx rules cannot be used:',
+    nginxFallbackNote: 'If nginx -t rejects the merged config, the clean template is used instead and a warning is shown.',
   },
   vi: {
     title: 'Khôi phục bản sao lưu website',
@@ -198,6 +206,14 @@ const TEXT = {
     cancel: 'Hủy',
     done: 'Hoàn tất',
     invalidExt: 'Vui lòng chọn tệp sao lưu có đuôi .tar.gz hoặc .tgz.',
+    keepCustomNginx: 'Giữ luật nginx tùy chỉnh từ bản sao lưu',
+    nginxPreview: 'Xem trước vhost Nginx sẽ được ghi',
+    nginxKept: 'Giữ lại',
+    nginxDropped: 'Bỏ / thay thế',
+    nginxChanged: 'Thay đổi',
+    nginxNoCustom: 'Không tìm thấy luật Nginx tùy chỉnh trong bản sao lưu; sẽ dùng mẫu của máy chủ.',
+    nginxUnavailable: 'Không dùng được luật Nginx tùy chỉnh:',
+    nginxFallbackNote: 'Nếu nginx -t từ chối cấu hình đã ghép, hệ thống sẽ dùng mẫu sạch và hiển thị cảnh báo.',
   },
 };
 
@@ -230,6 +246,9 @@ export default function SiteRestoreModal({
   const [restoreDb, setRestoreDb] = useState(true);
   const [wpSearchReplace, setWpSearchReplace] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [vhostPlan, setVhostPlan] = useState<any>(null);
+  const [keepCustomNginx, setKeepCustomNginx] = useState(false);
+  const [keepCustomTouched, setKeepCustomTouched] = useState(false);
 
   const [jobId, setJobId] = useState<string | null>(null);
   const [job, setJob] = useState<any>(null);
@@ -238,6 +257,38 @@ export default function SiteRestoreModal({
     values: {},
   });
   const [copied, setCopied] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (step !== 'configure' || !uploadId || domain.trim().length < 3) {
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      try {
+        const res = await apiFetch(API + '/upload/' + uploadId + '/vhost-preview', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            domain: domain.trim().toLowerCase(),
+            aliases: aliases.split(',').map((x) => x.trim().toLowerCase()).filter(Boolean),
+            php_version: phpVersion || null,
+            target_root: targetRoot.trim() || null,
+          }),
+        });
+        const data = await res.json();
+        if (cancelled || !res.ok) return;
+        setVhostPlan(data.plan);
+        if (!keepCustomTouched) setKeepCustomNginx(Boolean(data.plan?.default_keep_custom));
+      } catch {
+        /* preview is optional */
+      }
+    }, 350);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [step, uploadId, domain, aliases, phpVersion, targetRoot]);
   const [copyFailed, setCopyFailed] = useState(false);
 
   useEffect(() => {
@@ -492,6 +543,7 @@ export default function SiteRestoreModal({
           php_version: isPhpSite ? phpVersion || null : null,
           target_root: targetRoot.trim() || null,
           restore_database: preview?.has_database ? restoreDb : false,
+          keep_custom_nginx: keepCustomNginx,
           wp_search_replace:
             preview?.site_type === 'wordpress' && domainChanged && preview.wp_cli_available
               ? wpSearchReplace
@@ -893,6 +945,60 @@ export default function SiteRestoreModal({
                 </div>
               )}
             </div>
+
+            {vhostPlan && (
+              <div className={'rounded-xl border p-4 space-y-2.5 ' + cardBg}>
+                <label className="flex items-center gap-2 text-xs cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={keepCustomNginx && Boolean(vhostPlan.merged?.ok)}
+                    disabled={!vhostPlan.merged?.ok}
+                    onChange={(e) => {
+                      setKeepCustomTouched(true);
+                      setKeepCustomNginx(e.target.checked);
+                    }}
+                    className="rounded border-slate-400"
+                  />
+                  <span className={isDark ? 'text-slate-200' : 'text-slate-800'}>{tr.keepCustomNginx}</span>
+                </label>
+                {vhostPlan.merged && !vhostPlan.merged.ok && (
+                  <p className={'text-[11px] ' + (isDark ? 'text-slate-400' : 'text-slate-500')}>
+                    {tr.nginxUnavailable} {vhostPlan.merged.reason}
+                  </p>
+                )}
+                {vhostPlan.merged?.ok && !vhostPlan.merged.custom_detected && (
+                  <p className={'text-[11px] ' + (isDark ? 'text-slate-400' : 'text-slate-500')}>{tr.nginxNoCustom}</p>
+                )}
+                {vhostPlan.merged?.ok && (
+                  <div className="grid gap-2 md:grid-cols-3 text-[11px]">
+                    {([
+                      [tr.nginxKept, vhostPlan.merged.kept, 'text-emerald-500'],
+                      [tr.nginxDropped, vhostPlan.merged.dropped, 'text-amber-500'],
+                      [tr.nginxChanged, vhostPlan.merged.changed, 'text-blue-500'],
+                    ] as Array<[string, string[], string]>).map(([title, items, color]) => (
+                      <div key={title}>
+                        <div className={'font-semibold ' + color}>{title} ({(items || []).length})</div>
+                        <ul className={'mt-1 space-y-0.5 font-mono break-all ' + (isDark ? 'text-slate-300' : 'text-slate-700')}>
+                          {(items || []).map((it, i) => (
+                            <li key={i}>{it}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {(vhostPlan.merged?.notes || []).map((n: string, i: number) => (
+                  <p key={i} className="text-[11px] text-amber-500">{n}</p>
+                ))}
+                <div className={'text-[11px] font-semibold ' + (isDark ? 'text-slate-300' : 'text-slate-700')}>{tr.nginxPreview}</div>
+                <pre className={'max-h-64 overflow-auto rounded-lg p-2 text-[11px] font-mono ' + (isDark ? 'bg-slate-950 text-slate-200' : 'bg-slate-100 text-slate-800')}>
+                  {keepCustomNginx && vhostPlan.merged?.ok ? vhostPlan.merged.vhost : vhostPlan.template}
+                </pre>
+                {keepCustomNginx && vhostPlan.merged?.ok && (
+                  <p className={'text-[11px] ' + (isDark ? 'text-slate-400' : 'text-slate-500')}>{tr.nginxFallbackNote}</p>
+                )}
+              </div>
+            )}
 
             <div className={'rounded-xl border p-4 space-y-2 ' + cardBg}>
               <div className={'text-xs font-semibold ' + (isDark ? 'text-slate-200' : 'text-slate-800')}>
