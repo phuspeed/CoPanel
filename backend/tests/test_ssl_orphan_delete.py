@@ -22,6 +22,8 @@ def cleanup(env, tmp_path, monkeypatch):
         f"http {{\n include {nginx}/conf.d/*.conf;\n include {nginx}/sites-enabled/*;\n}}\n"
     )
     monkeypatch.setattr(orphans, "NGINX_ROOT", nginx)
+    # Existing cases exercise the file-scan fallback unless a test enables nginx -T.
+    monkeypatch.setattr(orphans, "_nginx_binary", lambda: None)
     previous_path = logic.Path
 
     def mapped(*args):
@@ -94,8 +96,12 @@ def test_detects_orphans_ignoring_disabled_sites_and_following_enabled_symlinks(
     rows = cleanup.client.get("/api/ssl_manager/certificates", headers=cleanup.admin).json()["data"]
     active = next(row for row in rows if row["domain"] == "active.example.com")
     assert not active.get("orphan")
-    assert active["orphan_certificates"][0]["name"] == "www.active.example.com"
-    assert active["orphan_certificates"][0]["is_primary"] is False
+    assert active["orphan_certificates"] == []
+    alias = next(row for row in rows if row["domain"] == "www.active.example.com")
+    assert alias["lineage"] == "www.active.example.com"
+    assert alias["orphan"] is True
+    assert alias["orphan_certificates"][0]["name"] == "www.active.example.com"
+    assert alias["orphan_certificates"][0]["is_primary"] is True
     old = next(row for row in rows if row["domain"] == "old.example.com")
     assert old["orphan"] is True
 
