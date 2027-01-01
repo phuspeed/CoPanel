@@ -2465,6 +2465,17 @@ copanel_lock_down_secrets() {
 # existing file so sessions stay valid across upgrades.
 copanel_persist_no_avx_mode() {
     if copanel_cpu_has_avx; then
+        if copanel_cpu_is_arm64; then
+            # Drop the flag older installers wrote on ARM hosts.
+            local arm_env="${CoPanel_HOME}/config/copanel.env"
+            if [[ -f "$arm_env" ]] && grep -q '^COPANEL_FORCE_NO_AVX=' "$arm_env"; then
+                local arm_tmp
+                arm_tmp="$(mktemp)"
+                grep -v '^COPANEL_FORCE_NO_AVX=' "$arm_env" > "$arm_tmp" || true
+                ( umask 077; cat "$arm_tmp" > "$arm_env" )
+                rm -f "$arm_tmp"
+            fi
+        fi
         return 0
     fi
     local cfg="${CoPanel_HOME}/config"
@@ -2671,7 +2682,19 @@ copanel_ensure_modern_npm() {
     fi
 }
 
+copanel_cpu_is_arm64() {
+    case "$(uname -m 2>/dev/null)" in
+        aarch64|arm64) return 0 ;;
+    esac
+    return 1
+}
+
 copanel_cpu_has_avx() {
+    # ARM64 has no AVX flag but runs native linux-arm64 esbuild/Rollup.
+    # Ignore COPANEL_FORCE_NO_AVX there: older installs persisted it on ARM.
+    if copanel_cpu_is_arm64; then
+        return 0
+    fi
     if [[ "${COPANEL_FORCE_NO_AVX:-}" == "1" ]]; then
         return 1
     fi

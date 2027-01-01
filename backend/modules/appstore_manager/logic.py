@@ -384,6 +384,8 @@ def _new_build_task(logs: Optional[List[str]] = None) -> Dict[str, Any]:
         "restart_reason": None,
         "backend_status": "pending",
         "frontend_status": "pending",
+        "ui_update_skipped": False,
+        "ui_skip_reason": "",
         "ui_online": True,
     }
 
@@ -674,8 +676,20 @@ def remove_local_package_record(pkg_id: str) -> None:
             pass
 
 
+def _cpu_is_arm64() -> bool:
+    """ARM64/aarch64 hosts run the native linux-arm64 esbuild/Rollup binaries."""
+    return platform.machine().strip().lower() in ("aarch64", "arm64")
+
+
 def _cpu_lacks_avx() -> bool:
-    """True on older x86 CPUs (e.g. Celeron J3455) where Rollup native may segfault under parallel I/O."""
+    """True on older x86 CPUs (e.g. Celeron J3455) where Rollup native may segfault under parallel I/O.
+
+    ARM64 has no AVX flag in /proc/cpuinfo but runs Vite natively, so it is
+    never treated as no-AVX. This also ignores COPANEL_FORCE_NO_AVX, which
+    install.sh persisted on ARM hosts before this fix.
+    """
+    if _cpu_is_arm64():
+        return False
     if os.environ.get("COPANEL_FORCE_NO_AVX", "").strip() in ("1", "true", "yes"):
         return True
     if platform.system() != "Linux":
@@ -1720,6 +1734,13 @@ def _run_frontend_build_with_retry(frontend_dir: Path) -> tuple:
     lines: List[str] = []
     if _cpu_lacks_avx():
         return 1, [f"❌ {NO_AVX_REBUILD_ERROR}"]
+    missing = [tool for tool in ("node", "npm") if not shutil.which(tool)]
+    if missing:
+        return 1, [
+            "❌ Cannot build the panel UI: " + " and ".join(missing) + " not found on this server. "
+            "Install Node.js (which includes npm), then reinstall this module from the App Store. "
+            "The new module UI is not shown until the frontend is rebuilt."
+        ]
     try:
         _prepare_frontend_for_build(frontend_dir, lines)
         serial_first = _prefer_serial_vite_build()
@@ -2262,6 +2283,8 @@ def _install_package_files(
         if _cpu_lacks_avx() and _is_core_module(pkg_id, project_root, is_core):
             install_mode = "none"
             task["logs"].append(f"ℹ️ «{pkg_id}» — {CORE_UI_FROM_PANEL_NOTE}")
+            task["ui_update_skipped"] = True
+            task["ui_skip_reason"] = CORE_UI_FROM_PANEL_NOTE
         else:
             try:
                 install_mode = _normalize_frontend_install(frontend_install, extracted_dir)

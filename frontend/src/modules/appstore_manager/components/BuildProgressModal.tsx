@@ -12,6 +12,7 @@ interface Props {
   buildStatus: string | null;
   buildProgress: number;
   showBuildLogs: boolean;
+  uiSkipReason?: string | null;
   onToggleLogs: () => void;
   onClose: () => void;
   restartRequired: boolean;
@@ -29,6 +30,7 @@ export default function BuildProgressModal({
   buildStatus,
   buildProgress,
   showBuildLogs,
+  uiSkipReason,
   onToggleLogs,
   onClose,
   restartRequired,
@@ -85,6 +87,20 @@ export default function BuildProgressModal({
                 {log}
               </div>
             ))}
+          </div>
+        )}
+
+        {buildStatus === 'success' && uiSkipReason && (
+          <div className={cn('space-y-2 rounded-xl border p-4', isDark ? 'border-amber-500/30 bg-amber-950/30' : 'border-amber-200 bg-amber-50')}>
+            <p className={cn('text-xs font-bold', isDark ? 'text-amber-200' : 'text-amber-900')}>
+              {language === 'vi' ? 'Giao diện mới chưa được áp dụng' : 'New UI was not applied'}
+            </p>
+            <p className={cn('text-[0.6875rem]', isDark ? 'text-amber-100/80' : 'text-amber-800')}>{uiSkipReason}</p>
+            <p className={cn('text-[0.6875rem]', isDark ? 'text-amber-100/80' : 'text-amber-800')}>
+              {language === 'vi'
+                ? 'Bước tiếp theo: cập nhật CoPanel trong Cài đặt → Cập nhật panel để nhận giao diện mới. Nếu build lỗi do thiếu RAM, thêm swap tạm rồi cài lại module.'
+                : 'Next step: update CoPanel in Settings → Panel Update to get the new UI. If a build failed for lack of memory, add temporary swap and reinstall the module.'}
+            </p>
           </div>
         )}
 
