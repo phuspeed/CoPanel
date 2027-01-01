@@ -415,12 +415,12 @@ export default function SSLManagerDashboard() {
             <tbody className={cn('divide-y font-mono', isDark ? 'divide-slate-800 text-slate-200' : 'divide-slate-100 text-slate-700')}>
               {certs.map((cert) => (
                 <tr key={cert.domain} className={isDark ? 'hover:bg-slate-800/30' : 'hover:bg-slate-50'}>
-                  <td className="p-3 font-bold text-teal-500">
+                  <td className="p-3 min-w-[240px] font-bold text-teal-500">
                     {cert.domain}
                     {(cert.orphan_certificates || []).filter((item) => !item.is_primary).map((item) => (
                       <div key={item.name} className="mt-2 flex flex-wrap items-center gap-2 font-normal">
                         <span className="break-all">{item.name}</span>
-                        <span className="px-2 py-0.5 rounded border border-amber-500/30 text-amber-500 bg-amber-500/10 text-[0.625rem] font-bold">
+                        <span className="px-2 py-0.5 rounded border border-amber-500/30 text-amber-500 bg-amber-500/10 text-[0.625rem] font-bold whitespace-nowrap">
                           {l('Không dùng', 'Unused')}
                         </span>
                         {cert.can_delete && renderDeleteButton(item.name)}
@@ -428,14 +428,16 @@ export default function SSLManagerDashboard() {
                     ))}
                   </td>
                   <td className="p-3">
-                    <span className={cn('px-2 py-0.5 rounded border text-[0.625rem] font-bold uppercase', cert.active ? 'border-emerald-500/30 text-emerald-500 bg-emerald-500/10' : 'border-red-500/30 text-red-500 bg-red-500/10')}>
+                   <div className="flex flex-wrap items-center gap-1">
+                    <span className={cn('inline-block whitespace-nowrap px-2 py-0.5 rounded border text-[0.625rem] font-bold uppercase', cert.active ? 'border-emerald-500/30 text-emerald-500 bg-emerald-500/10' : 'border-red-500/30 text-red-500 bg-red-500/10')}>
                       {cert.active ? tr.secured : tr.noSsl}
                     </span>
                     {cert.orphan && (
-                      <span className="ml-1 px-2 py-0.5 rounded border border-amber-500/30 text-amber-500 bg-amber-500/10 text-[0.625rem] font-bold whitespace-nowrap">
+                      <span className="inline-block px-2 py-0.5 rounded border border-amber-500/30 text-amber-500 bg-amber-500/10 text-[0.625rem] font-bold whitespace-nowrap">
                         {l('Không dùng', 'Unused')}
                       </span>
                     )}
+                   </div>
                   </td>
                   <td className="p-3">{cert.type}</td>
                   <td className="p-3">
@@ -450,7 +452,7 @@ export default function SSLManagerDashboard() {
                       type="button"
                       onClick={() => openAction(cert)}
                       disabled={busy}
-                      className={cn('px-3 py-1.5 rounded-lg text-[0.6875rem] font-bold border transition', isDark ? 'border-teal-800 bg-teal-950/40 text-teal-400 hover:bg-teal-900/40' : 'border-teal-200 bg-teal-50 text-teal-700 hover:bg-teal-100')}
+                      className={cn('px-3 py-1.5 rounded-lg text-[0.6875rem] font-bold border transition whitespace-nowrap', isDark ? 'border-teal-800 bg-teal-950/40 text-teal-400 hover:bg-teal-900/40' : 'border-teal-200 bg-teal-50 text-teal-700 hover:bg-teal-100')}
                     >
                       {cert.active && cert.type === "Let's Encrypt" ? tr.renewBtn : tr.issueBtn}
                     </button>
