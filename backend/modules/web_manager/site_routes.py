@@ -5,15 +5,16 @@ Included into the Web Manager router, so its module gate applies to all of them.
 import asyncio
 from typing import Any, Dict, List, Literal, Optional
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request
-from fastapi.responses import FileResponse
+import os
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field, StrictInt
 
 from core.audit import record_audit
-from core.auth import require_module, user_has_module
+from core.auth import require_admin, require_module, user_has_module
 from core.jobs import jobs
 
-from . import ownership, php_limits, site_backup, site_ops
+from . import ownership, php_limits, site_backup, site_ops, site_restore
 
 BACKUP_DOWNLOAD_PATH = "/api/web_manager/sites/backup/download"
 _require_web_manager = require_module("web_manager")
@@ -234,3 +235,203 @@ def save_php_limits(version: str, req: PhpLimitsRequest) -> Dict[str, Any]:
     except (RuntimeError, OSError) as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
     return {"status": "success", **result}
+
+
+# ---- site restore (admin only) -----------------------------------------------
+
+site_restore.start_sweeper()
+
+
+class RestoreUploadInitRequest(BaseModel):
+    filename: str = Field(..., min_length=1, max_length=255)
+    total_size: StrictInt = Field(..., gt=0)
+    chunk_size: Optional[StrictInt] = None
+
+
+class RestoreExecuteRequest(BaseModel):
+    upload_id: str = Field(..., min_length=32, max_length=32)
+    domain: str = Field(..., min_length=3, max_length=253)
+    aliases: Optional[List[str]] = None
+    php_version: Optional[str] = None
+    target_root: Optional[str] = None
+    restore_database: bool = True
+    wp_search_replace: bool = False
+    proxy_port: Optional[StrictInt] = None
+
+
+@router.post("/sites/restore/upload/init")
+def restore_upload_init(
+    req: RestoreUploadInitRequest,
+    user: Dict[str, Any] = Depends(require_admin),
+) -> Dict[str, Any]:
+    actor = str(user.get("username") or "")
+    try:
+        data = site_restore.init_upload(req.filename, req.total_size, actor, req.chunk_size)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"status": "success", **data}
+
+
+@router.put("/sites/restore/upload/{upload_id}/chunk")
+async def restore_upload_chunk(
+    upload_id: str,
+    request: Request,
+    offset: int = Query(..., ge=0),
+    user: Dict[str, Any] = Depends(require_admin),
+) -> Dict[str, Any]:
+    try:
+        archive_path, meta_path, meta = site_restore.open_chunk_writer(upload_id, offset)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    total_size = int(meta["total_size"])
+    max_chunk = site_restore.MAX_CHUNK_BYTES
+    written = 0
+
+    fd = os.open(archive_path, os.O_WRONLY)
+    try:
+        os.lseek(fd, offset, os.SEEK_SET)
+        async for piece in request.stream():
+            if not piece:
+                continue
+            written += len(piece)
+            if written > max_chunk:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"Chunk exceeds maximum size ({max_chunk >> 20} MB).",
+                )
+            if offset + written > total_size:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Uploaded bytes exceed declared file size.",
+                )
+            view = memoryview(piece)
+            pos = 0
+            while pos < len(view):
+                n = os.write(fd, view[pos:])
+                pos += n
+    finally:
+        os.close(fd)
+
+    progress = site_restore.record_chunk_progress(meta_path, meta, offset + written)
+    return {"status": "success", "chunk_bytes": written, **progress}
+
+
+@router.post("/sites/restore/upload/{upload_id}/complete")
+async def restore_upload_complete(
+    upload_id: str,
+    user: Dict[str, Any] = Depends(require_admin),
+) -> Dict[str, Any]:
+    try:
+        data = await asyncio.to_thread(site_restore.complete_upload, upload_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"status": "success", **data}
+
+
+@router.get("/sites/restore/upload/{upload_id}/preview")
+async def restore_upload_preview(
+    upload_id: str,
+    user: Dict[str, Any] = Depends(require_admin),
+) -> Dict[str, Any]:
+    try:
+        data = await asyncio.to_thread(site_restore.get_upload_preview, upload_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"status": "success", **data}
+
+
+@router.delete("/sites/restore/upload/{upload_id}")
+def restore_upload_delete(
+    upload_id: str,
+    user: Dict[str, Any] = Depends(require_admin),
+) -> Dict[str, Any]:
+    site_restore.delete_upload(upload_id)
+    return {"status": "success"}
+
+
+@router.post("/sites/restore/execute")
+async def restore_execute(
+    req: RestoreExecuteRequest,
+    user: Dict[str, Any] = Depends(require_admin),
+) -> Dict[str, Any]:
+    try:
+        preview_data = await asyncio.to_thread(site_restore.get_upload_preview, req.upload_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    preview = preview_data["preview"]
+    from core.validators import validate_domain
+    try:
+        clean_domain = validate_domain(req.domain)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if clean_domain in preview.get("existing_domains", []):
+        raise HTTPException(status_code=409, detail=f"Domain '{clean_domain}' already exists on this server.")
+
+    if preview.get("php_blocked"):
+        raise HTTPException(
+            status_code=400,
+            detail="No PHP-FPM version is installed on this server. Install PHP from Web Manager -> PHP first.",
+        )
+
+    _reject_busy("web_manager.site_restore", clean_domain)
+    actor = str(user.get("username") or "")
+
+    async def _handler(job):
+        return await asyncio.to_thread(
+            site_restore.execute_restore,
+            job,
+            req.upload_id,
+            domain=clean_domain,
+            aliases=req.aliases,
+            php_version=req.php_version,
+            target_root=req.target_root,
+            restore_database=req.restore_database,
+            wp_search_replace=req.wp_search_replace,
+            proxy_port=req.proxy_port,
+            user=user,
+        )
+
+    job = jobs.submit(
+        kind="web_manager.site_restore",
+        title=f"Restore {clean_domain}",
+        module="web_manager",
+        actor=actor,
+        payload={"site": clean_domain, "upload_id": req.upload_id},
+        handler=_handler,
+    )
+    record_audit(
+        "web_manager.site_restore",
+        module="web_manager",
+        target=clean_domain,
+        actor=actor,
+        actor_id=user.get("id"),
+        meta={"job_id": job.id, "restore_database": req.restore_database},
+    )
+    return {"status": "success", "job_id": job.id}
+
+
+@router.post("/sites/restore/jobs/{job_id}/credentials")
+def restore_claim_credentials(
+    job_id: str,
+    user: Dict[str, Any] = Depends(require_admin),
+) -> JSONResponse:
+    """Return generated DB credentials once, only to the admin who started the restore."""
+    try:
+        values = site_restore.claim_credentials(job_id, user)
+    except site_restore.NotOwner:
+        raise HTTPException(status_code=403, detail="Only the administrator who started this restore can view its credentials.")
+    return JSONResponse(
+        content={"status": "success", "available": values is not None, "credentials": values or {}},
+        headers={"Cache-Control": "no-store"},
+    )

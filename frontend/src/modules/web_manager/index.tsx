@@ -9,6 +9,7 @@ import WindowModal from '../../core/shell/WindowModal';
 import WebManagerSidebar, { type WebManagerTab } from './components/WebManagerSidebar';
 import PhpManagerPanel from './components/PhpManagerPanel';
 import SiteToolsModal, { type SiteAction } from './components/SiteToolsModal';
+import SiteRestoreModal from './components/SiteRestoreModal';
 import * as Icons from 'lucide-react';
 import { jobsApi } from '../../core/platform';
 
@@ -39,6 +40,15 @@ export default function WebManagerDashboard() {
   const authHeaders: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
 
   const [showCreateModal, setShowCreateModal] = useState<boolean>(false);
+  const [showRestoreModal, setShowRestoreModal] = useState<boolean>(false);
+  const isAdmin = (() => {
+    try {
+      const raw = localStorage.getItem('copanel_user');
+      return raw ? ['superadmin', 'admin'].includes(String(JSON.parse(raw)?.role || '')) : false;
+    } catch {
+      return false;
+    }
+  })();
   const [domain, setDomain] = useState<string>('');
   const [root, setRoot] = useState<string>('/var/www/');
   const [port, setPort] = useState<number>(80);
@@ -113,6 +123,7 @@ export default function WebManagerDashboard() {
       tabDbs: 'SQL Database Manager',
       tabPhp: 'PHP Manager',
       createBtn: 'Create New Site',
+      importBackupBtn: 'Import Backup',
       loadingSites: 'Loading Nginx sites...',
       colFilename: 'Filename',
       colDomain: 'Domain / Server Name',
@@ -210,6 +221,7 @@ export default function WebManagerDashboard() {
       tabDbs: 'Dịch vụ Database & User',
       tabPhp: 'Quản lý PHP',
       createBtn: 'Tạo website mới',
+      importBackupBtn: 'Khôi phục bản sao lưu',
       loadingSites: 'Đang tải danh sách website...',
       colFilename: 'Tên tệp cấu hình',
       colDomain: 'Tên miền / Server Name',
@@ -963,16 +975,34 @@ export default function WebManagerDashboard() {
               </p>
             </div>
             {activeTab === 'sites' && (
-              <button
-                type="button"
-                onClick={openCreateSiteModal}
-                className={`shrink-0 flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl font-bold text-xs text-white transition-all shadow-sm ${
-                  isDark ? 'bg-blue-600 hover:bg-blue-500' : 'bg-blue-600 hover:bg-blue-500'
-                }`}
-              >
-                <Icons.Plus className="w-4 h-4" />
-                {tr.createBtn}
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                {isAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => setShowRestoreModal(true)}
+                    className={
+                      'shrink-0 flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl font-bold text-xs border transition-all ' +
+                      (isDark
+                        ? 'bg-slate-900 border-slate-700 text-slate-200 hover:bg-slate-800'
+                        : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50')
+                    }
+                  >
+                    <Icons.Upload className="w-4 h-4" />
+                    {tr.importBackupBtn}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={openCreateSiteModal}
+                  className={
+                    'shrink-0 flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl font-bold text-xs text-white transition-all shadow-sm ' +
+                    (isDark ? 'bg-blue-600 hover:bg-blue-500' : 'bg-blue-600 hover:bg-blue-500')
+                  }
+                >
+                  <Icons.Plus className="w-4 h-4" />
+                  {tr.createBtn}
+                </button>
+              </div>
             )}
           </header>
 
@@ -1679,6 +1709,17 @@ export default function WebManagerDashboard() {
         isDark={isDark}
         language={language || 'en'}
         onClose={() => setSiteAction(null)}
+      />
+
+      <SiteRestoreModal
+        open={showRestoreModal}
+        isDark={isDark}
+        language={language}
+        onClose={() => setShowRestoreModal(false)}
+        onRestored={() => {
+          fetchSites();
+        }}
+        onOpenPhpTab={() => setActiveTab('php')}
       />
 
       <WindowModal

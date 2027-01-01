@@ -305,6 +305,99 @@ def _add_tree(tar, job, root: str, total: int, links: Dict[Tuple[int, int], int]
     return count
 
 
+
+def _copanel_version() -> str:
+    try:
+        from core.panel_update import read_local_version
+        return read_local_version()
+    except Exception:
+        pass
+    vf = Path(__file__).resolve().parents[3] / "VERSION"
+    try:
+        return vf.read_text(encoding="utf-8").strip()
+    except OSError:
+        return "unknown"
+
+
+def _extract_vhost_metadata(site: Site) -> Dict[str, Any]:
+    from . import logic, site_ops
+
+    aliases: List[str] = []
+    if site.engine == "nginx":
+        for tokens in logic.extract_server_name_directives(site.content):
+            for tok in tokens:
+                if tok != site.domain and tok not in aliases:
+                    aliases.append(tok)
+    else:
+        for line in re.findall(r"^\s*ServerAlias\s+(.+)$", site.content, re.M | re.I):
+            for tok in line.split():
+                if tok != site.domain and tok not in aliases:
+                    aliases.append(tok)
+
+    php_version: Optional[str] = None
+    endpoints = site_ops.vhost_php_endpoints(site.content, site.engine)
+    for ep in endpoints:
+        m = re.search(r"php(\d+\.\d+)-fpm", ep)
+        if m:
+            php_version = m.group(1)
+            break
+    if not php_version and endpoints:
+        pools = site_ops.fpm_pools()
+        for ep in endpoints:
+            for pool in pools:
+                if pool.get("listen") and site_ops.normalize_endpoint(pool["listen"]) == ep:
+                    php_version = pool.get("version")
+                    break
+            if php_version:
+                break
+
+    site_type = "static"
+    if site.engine == "nginx" and logic.is_nginx_proxy_config(site.content):
+        site_type = "proxy"
+    elif (
+        os.path.isfile(os.path.join(site.document_root, "wp-includes", "version.php"))
+        or os.path.isfile(os.path.join(site.document_root, "wp-config.php"))
+        or os.path.isfile(os.path.join(site.root, "wp-config.php"))
+    ):
+        site_type = "wordpress"
+    elif os.path.isfile(os.path.join(site.root, "artisan")):
+        site_type = "laravel"
+    elif php_version or endpoints or os.path.isfile(os.path.join(site.document_root, "index.php")):
+        site_type = "php"
+
+    try:
+        docroot_rel = os.path.relpath(site.document_root, site.root)
+        if docroot_rel == ".":
+            docroot_rel = ""
+    except ValueError:
+        docroot_rel = ""
+
+    return {
+        "aliases": aliases,
+        "site_type": site_type,
+        "php_version": php_version,
+        "docroot_rel": docroot_rel,
+    }
+
+
+def _mysql_charset(db_name: str) -> str:
+    try:
+        from modules.database_manager.logic import _mysql_stdin
+        res = _mysql_stdin(
+            f"SELECT DEFAULT_CHARACTER_SET_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = '{db_name}';",
+            timeout=15,
+        )
+        if res.returncode == 0:
+            lines = [ln.strip() for ln in (res.stdout or "").splitlines() if ln.strip()]
+            if len(lines) >= 2:
+                return lines[1]
+            if len(lines) == 1 and lines[0].lower() != "default_character_set_name":
+                return lines[0]
+    except Exception:
+        pass
+    return "utf8mb4"
+
+
 def build_archive(job, site: Site, database: Optional[str], actor: str) -> Dict[str, Any]:
     """Create the archive for ``site``. Any failure leaves nothing behind."""
     cleanup()
@@ -339,13 +432,25 @@ def build_archive(job, site: Site, database: Optional[str], actor: str) -> Dict[
                 tar.add(dump_path, arcname=f"database/{database}.sql.gz", recursive=False)
             _add_bytes(tar, f"vhost/{site.engine}/{site.filename}", site.content.encode("utf-8"))
             count = _add_tree(tar, job, site.root, total, links, skipped)
+            vhost_meta = _extract_vhost_metadata(site)
+            db_engine = "mysql" if database else None
+            db_charset = _mysql_charset(database) if database else None
             manifest = {
+                "format_version": 2,
+                "copanel_version": _copanel_version(),
                 "domain": site.domain,
+                "aliases": vhost_meta["aliases"],
+                "site_type": vhost_meta["site_type"],
+                "php_version": vhost_meta["php_version"],
+                "docroot_rel": vhost_meta["docroot_rel"],
                 "engine": site.engine,
                 "vhost": site.filename,
                 "site_folder": site.root,
                 "document_root": site.document_root,
                 "database": database,
+                "db_engine": db_engine,
+                "db_name": database,
+                "db_charset": db_charset,
                 "files": count,
                 "skipped": skipped,
                 "created_at": int(time.time()),
