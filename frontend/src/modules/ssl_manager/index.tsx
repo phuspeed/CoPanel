@@ -19,6 +19,9 @@ interface Certificate {
   expiry: string;
   days_left?: number;
   orphan?: boolean;
+  lineage?: string;
+  usage?: 'in_use' | 'unused' | 'unknown';
+  separate_certificate?: boolean;
   orphan_certificates?: OrphanCertificate[];
   can_delete?: boolean;
 }
@@ -376,6 +379,8 @@ export default function SSLManagerDashboard() {
     <button
       type="button"
       disabled={busy}
+      title={l('Xóa chứng chỉ', 'Delete certificate') + ' ' + name}
+      aria-label={l('Xóa chứng chỉ', 'Delete certificate') + ' ' + name}
       onClick={() => {
         if (busyRef.current) return;
         setMsg(null);
@@ -416,10 +421,15 @@ export default function SSLManagerDashboard() {
               {certs.map((cert) => (
                 <tr key={cert.domain} className={isDark ? 'hover:bg-slate-800/30' : 'hover:bg-slate-50'}>
                   <td className="p-3 min-w-[240px] font-bold text-teal-500">
-                    {cert.domain}
+                    {cert.lineage || cert.domain}
+                    {cert.separate_certificate && (
+                      <div className={cn('mt-1 font-sans text-[0.6875rem] font-normal', isDark ? 'text-slate-400' : 'text-slate-500')}>
+                        {l('Chứng chỉ riêng', 'Separate certificate')}: {cert.lineage || cert.domain}
+                      </div>
+                    )}
                     {(cert.orphan_certificates || []).filter((item) => !item.is_primary).map((item) => (
-                      <div key={item.name} className="mt-2 flex flex-wrap items-center gap-2 font-normal">
-                        <span className="break-all">{item.name}</span>
+                      <div key={item.name} className={cn('mt-2 flex flex-wrap items-center gap-2 rounded border p-2 font-normal', isDark ? 'border-amber-500/40' : 'border-amber-300')}>
+                        <span className="break-all">{l('Chứng chỉ riêng', 'Separate certificate')}: {item.name}</span>
                         <span className="px-2 py-0.5 rounded border border-amber-500/30 text-amber-500 bg-amber-500/10 text-[0.625rem] font-bold whitespace-nowrap">
                           {l('Không dùng', 'Unused')}
                         </span>
@@ -432,6 +442,16 @@ export default function SSLManagerDashboard() {
                     <span className={cn('inline-block whitespace-nowrap px-2 py-0.5 rounded border text-[0.625rem] font-bold uppercase', cert.active ? 'border-emerald-500/30 text-emerald-500 bg-emerald-500/10' : 'border-red-500/30 text-red-500 bg-red-500/10')}>
                       {cert.active ? tr.secured : tr.noSsl}
                     </span>
+                    {cert.usage === 'in_use' && (
+                      <span className="inline-block whitespace-nowrap px-2 py-0.5 rounded border border-emerald-500/30 text-emerald-600 bg-emerald-500/10 text-[0.625rem] font-bold">
+                        {l('Nginx đang dùng', 'Used by Nginx')}
+                      </span>
+                    )}
+                    {cert.usage === 'unknown' && (
+                      <span className="inline-block whitespace-nowrap px-2 py-0.5 rounded border border-slate-500/30 text-slate-500 bg-slate-500/10 text-[0.625rem] font-bold">
+                        {l('Chưa xác định', 'Usage unknown')}
+                      </span>
+                    )}
                     {cert.orphan && (
                       <span className="inline-block px-2 py-0.5 rounded border border-amber-500/30 text-amber-500 bg-amber-500/10 text-[0.625rem] font-bold whitespace-nowrap">
                         {l('Không dùng', 'Unused')}
@@ -448,6 +468,7 @@ export default function SSLManagerDashboard() {
                   </td>
                   <td className="p-3 text-center">
                     <div className="flex items-center justify-center gap-2">
+                    {!(cert.separate_certificate && cert.usage === 'unused') && (
                     <button
                       type="button"
                       onClick={() => openAction(cert)}
@@ -456,7 +477,8 @@ export default function SSLManagerDashboard() {
                     >
                       {cert.active && cert.type === "Let's Encrypt" ? tr.renewBtn : tr.issueBtn}
                     </button>
-                    {cert.can_delete && (cert.orphan_certificates || []).filter((item) => item.is_primary).map((item) => (
+                    )}
+                    {cert.can_delete && cert.usage !== 'in_use' && cert.usage !== 'unknown' && (cert.orphan_certificates || []).filter((item) => item.is_primary && (!cert.lineage || item.name === cert.lineage)).map((item) => (
                       <span key={item.name}>{renderDeleteButton(item.name)}</span>
                     ))}
                     </div>
@@ -682,10 +704,11 @@ export default function SSLManagerDashboard() {
       >
         <div className="space-y-4 p-4">
           <p className={cn('font-mono text-sm font-bold break-all', isDark ? 'text-red-400' : 'text-red-600')}>{deleteCert}</p>
+          <p className="font-mono text-xs break-all">/etc/letsencrypt/live/{deleteCert}/</p>
           <p className="text-xs">
             {l(
-              'Xóa chứng chỉ Let\'s Encrypt không còn được Nginx sử dụng này? Chứng chỉ và khóa riêng sẽ bị xóa khỏi máy chủ.',
-              'Delete this Let\'s Encrypt certificate that Nginx no longer uses? The certificate and its private key will be removed from the server.',
+              'Chỉ chứng chỉ có tên ở trên và khóa riêng của nó sẽ bị xóa. Các chứng chỉ khác cùng tên miền vẫn được giữ lại.',
+              'Only the certificate named above and its private key will be deleted. Other certificates for the same domain will be kept.',
             )}
           </p>
           {renderFeedback('delete')}
