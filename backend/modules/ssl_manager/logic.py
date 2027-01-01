@@ -2,6 +2,7 @@
 SSL Manager Logic Layer
 Handles Let's Encrypt / Certbot and custom private keys for Nginx virtual hosts.
 """
+import ipaddress
 import os
 import re
 import shutil
@@ -14,6 +15,7 @@ from core.paths import write_private_text
 from core.validators import validate_domain
 
 IS_WINDOWS = os.name == 'nt'
+LETSENCRYPT_LIVE = Path("/etc/letsencrypt/live") if not IS_WINDOWS else Path("./test_nginx/letsencrypt/live")
 
 
 def _checked_domain(domain: str) -> str:
@@ -77,6 +79,94 @@ def extract_server_name_directives(content: str) -> List[List[str]]:
                 tokens.append(token)
         directives.append(tokens)
     return directives
+
+
+def _is_http_cert_domain(name: str) -> bool:
+    """Names obtainable with Certbot's HTTP challenge (no wildcards, regexes or IPs)."""
+    try:
+        validate_domain(name)
+    except ValueError:
+        return False
+    try:
+        ipaddress.ip_address(name)
+        return False
+    except ValueError:
+        return True
+
+
+def _vhost_domains(vhost: Optional[Path]) -> List[str]:
+    if not vhost:
+        return []
+    try:
+        content = vhost.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return []
+    result: List[str] = []
+    for names in extract_server_name_directives(content):
+        for name in names:
+            if _is_http_cert_domain(name) and name not in result:
+                result.append(name)
+    return result
+
+
+def _has_lineage(name: str) -> bool:
+    try:
+        return (LETSENCRYPT_LIVE / name / "fullchain.pem").is_file()
+    except OSError:
+        return False
+
+
+def _certificate_sans(cert_name: str) -> List[str]:
+    path = LETSENCRYPT_LIVE / cert_name / "fullchain.pem"
+    try:
+        if not path.is_file():
+            return []
+        res = subprocess.run(
+            ["openssl", "x509", "-in", str(path), "-noout", "-ext", "subjectAltName"],
+            capture_output=True, text=True, timeout=15,
+        )
+        if res.returncode == 0:
+            return list(dict.fromkeys(n.lower() for n in re.findall(r"DNS:([^,\s]+)", res.stdout)))
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return []
+
+
+def _linked_certificates(vhost: Optional[Path]) -> tuple:
+    """Return existing Let's Encrypt lineages referenced by a vhost and whether it has any cert."""
+    if not vhost:
+        return [], False
+    try:
+        content = _strip_nginx_comments(vhost.read_text(encoding="utf-8", errors="ignore"))
+    except OSError:
+        return [], False
+    linked: List[str] = []
+    certs = re.findall(r"(?:^|[\s{;])ssl_certificate\s+([^;]+);", content)
+    prefix = str(LETSENCRYPT_LIVE) + "/"
+    for raw in certs:
+        value = raw.strip().strip("\"'")
+        if value.startswith(prefix):
+            name = value[len(prefix):].split("/", 1)[0]
+            if _is_http_cert_domain(name) and _has_lineage(name) and name not in linked:
+                linked.append(name)
+    return linked, bool(certs)
+
+
+def _unique(names) -> List[str]:
+    return list(dict.fromkeys(names))
+
+
+def _domain_args(cert_name: str, domains: List[str]) -> list:
+    args = ["--cert-name", cert_name, "--expand"]
+    for name in domains:
+        args.extend(["-d", name])
+    return args
+
+
+def _covers(sans: List[str], name: str) -> bool:
+    if name in sans:
+        return True
+    return "." in name and ("*." + name.split(".", 1)[1]) in sans
 
 
 class SSLManager:
@@ -220,6 +310,47 @@ class SSLManager:
         return results
 
     @staticmethod
+    def _expansion_for_renewal(domain: str):
+        """Resolve a renewal to its existing lineage and find names added to its vhost."""
+        vhost = SSLManager.find_nginx_vhost_path(domain)
+        linked, has_certs = _linked_certificates(vhost)
+        vhost_names = _vhost_domains(vhost)
+
+        cert_name = domain
+        if linked and domain not in linked:
+            # An alias (possibly with its own unused certificate) refers to
+            # the certificate actually served by the vhost.
+            cert_name = linked[0]
+        elif not _has_lineage(domain):
+            candidates = linked + vhost_names
+            for candidate in candidates:
+                if _has_lineage(candidate):
+                    cert_name = candidate
+                    break
+
+        if not _has_lineage(cert_name) or not vhost_names:
+            return cert_name, []
+        # Do not change a certificate that this vhost no longer serves.
+        if has_certs and cert_name not in linked:
+            return cert_name, []
+
+        current = _certificate_sans(cert_name)
+        if not current:
+            return cert_name, []
+        missing = [name for name in vhost_names if not _covers(current, name)]
+        if not missing:
+            return cert_name, []
+        return cert_name, _unique([*current, *missing])
+
+    @staticmethod
+    def _expand_certificate(cert_name: str, domains: List[str]) -> subprocess.CompletedProcess:
+        return _certbot([
+            "certonly", "--nginx",
+            *_domain_args(cert_name, domains),
+            "--agree-tos", "--non-interactive",
+        ])
+
+    @staticmethod
     def renew_certificates() -> dict:
         """Renew all Let's Encrypt certificates using Certbot renew."""
         if IS_WINDOWS:
@@ -229,6 +360,26 @@ class SSLManager:
             return {"status": "error", "message": "Certbot CLI is not installed on this server."}
 
         try:
+            expansion_errors = []
+            try:
+                lineages = sorted(p.name for p in LETSENCRYPT_LIVE.iterdir() if p.is_dir())
+            except OSError:
+                lineages = []
+            for lineage in lineages:
+                if not _is_http_cert_domain(lineage) or not _has_lineage(lineage):
+                    continue
+                cert_name, domains = SSLManager._expansion_for_renewal(lineage)
+                if domains and cert_name == lineage:
+                    try:
+                        expanded = SSLManager._expand_certificate(cert_name, domains)
+                        if expanded.returncode != 0:
+                            expansion_errors.append(
+                                f"{cert_name}: {expanded.stderr or expanded.stdout}"
+                            )
+                    except Exception as exc:
+                        # Still renew the other certificates before reporting the error.
+                        expansion_errors.append(f"{cert_name}: {exc}")
+
             # Run certbot renew
             res = _certbot(["renew", "--non-interactive"])
             if res.returncode != 0:
@@ -237,6 +388,11 @@ class SSLManager:
             # Reload Nginx after a successful renewal
             _reload_nginx()
 
+            if expansion_errors:
+                return {
+                    "status": "error",
+                    "message": "Could not add vhost domains to certificate: " + "; ".join(expansion_errors),
+                }
             return {"status": "success", "message": "All Let's Encrypt certificates successfully renewed and Nginx reloaded."}
         except Exception as e:
             return {"status": "error", "message": str(e)}
@@ -253,14 +409,18 @@ class SSLManager:
         except ValueError as exc:
             return {"status": "error", "message": str(exc)}
         try:
-            args = ["renew", "--cert-name", domain, "--non-interactive"]
-            if force:
-                args.append("--force-renewal")
-            res = _certbot(args)
+            cert_name, domains = SSLManager._expansion_for_renewal(domain)
+            if domains:
+                res = SSLManager._expand_certificate(cert_name, domains)
+            else:
+                args = ["renew", "--cert-name", cert_name, "--non-interactive"]
+                if force:
+                    args.append("--force-renewal")
+                res = _certbot(args)
             if res.returncode != 0:
                 return {"status": "error", "message": f"Certbot renewal failed: {res.stderr or res.stdout}"}
             _reload_nginx()
-            return {"status": "success", "message": f"Certificate for {domain} renewed and Nginx reloaded."}
+            return {"status": "success", "message": f"Certificate for {cert_name} renewed and Nginx reloaded."}
         except Exception as e:
             return {"status": "error", "message": str(e)}
 
@@ -281,10 +441,33 @@ class SSLManager:
             return {"status": "error", "message": str(exc)}
 
         try:
+            vhost = SSLManager.find_nginx_vhost_path(domain)
+            vhost_names = _vhost_domains(vhost)
+            linked, _ = _linked_certificates(vhost)
+
+            # Reuse the certificate served by this vhost, even when the user
+            # entered one of its aliases such as www.example.com.
+            cert_name = domain
+            if domain in linked:
+                cert_name = domain
+            elif linked:
+                cert_name = linked[0]
+            elif _has_lineage(domain):
+                cert_name = domain
+            else:
+                for candidate in vhost_names:
+                    if _has_lineage(candidate):
+                        cert_name = candidate
+                        break
+
+            existing = _certificate_sans(cert_name)
+            primary = cert_name if (cert_name in vhost_names or cert_name in existing or cert_name == domain) else domain
+            domains = _unique([primary, domain, *vhost_names, *existing])
+
             # Generate cert via certbot
             res = _certbot([
                 "certonly", "--nginx",
-                "-d", domain,
+                *_domain_args(cert_name, domains),
                 "-m", email,
                 "--agree-tos", "--non-interactive",
             ])
@@ -292,11 +475,11 @@ class SSLManager:
                 return {"status": "error", "message": f"Certbot execution failed: {res.stderr or res.stdout}"}
 
             # 2. Add to Nginx vhost
-            cert_path = f"/etc/letsencrypt/live/{domain}/fullchain.pem"
-            key_path = f"/etc/letsencrypt/live/{domain}/privkey.pem"
+            cert_path = f"/etc/letsencrypt/live/{cert_name}/fullchain.pem"
+            key_path = f"/etc/letsencrypt/live/{cert_name}/privkey.pem"
             SSLManager.enable_ssl_in_nginx_vhost(domain, cert_path, key_path)
 
-            return {"status": "success", "message": f"Certbot issued certificate for {domain} and configured Nginx successfully."}
+            return {"status": "success", "message": f"Certbot issued certificate for {', '.join(domains)} and configured Nginx successfully."}
         except Exception as e:
             return {"status": "error", "message": str(e)}
 
@@ -378,6 +561,21 @@ class SSLManager:
             found = SSLManager._search_vhost_dir(sites_dir, domain)
             if found:
                 return found
+
+        # Also match aliases listed after the first server_name token.
+        skip = {"default", "copanel", "default.conf", "copanel.conf", "php-fpm.conf", "ssl.conf"}
+        for sites_dir in directories:
+            if not sites_dir.is_dir():
+                continue
+            for path in sorted(sites_dir.iterdir()):
+                if not path.is_file() or path.name in skip or path.name.endswith(".disabled"):
+                    continue
+                try:
+                    content = path.read_text(encoding="utf-8", errors="ignore")
+                except OSError:
+                    continue
+                if any(domain in names for names in extract_server_name_directives(content)):
+                    return path
         return None
 
     @staticmethod
@@ -410,7 +608,8 @@ class SSLManager:
                 content = "\n".join(lines)
 
         # Now append the HTTP redirect block to the file
-        redirect_block = f"\n\nserver {{\n    listen 80;\n    server_name {domain};\n    return 301 https://$host$request_uri;\n}}\n"
+        redirect_names = _unique([domain, *_vhost_domains(vhost_path)])
+        redirect_block = f"\n\nserver {{\n    listen 80;\n    server_name {' '.join(redirect_names)};\n    return 301 https://$host$request_uri;\n}}\n"
         content += redirect_block
 
         vhost_path.write_text(content, encoding="utf-8")
