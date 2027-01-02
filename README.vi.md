@@ -171,6 +171,10 @@ Trình cài đặt sẽ:
 - ✅ Thiết lập dịch vụ Systemd
 - ✅ Khởi chạy tất cả các dịch vụ
 
+### phpMyAdmin và cổng mật khẩu của panel
+
+Khi bật cổng mật khẩu Nginx của panel trong Settings, `/phpmyadmin` và `/phpmyadmin/` yêu cầu cùng thông tin đăng nhập cổng trước khi phpMyAdmin hỏi đăng nhập MySQL riêng. Tắt cổng sẽ gỡ lớp kiểm tra này khỏi cả panel lẫn phpMyAdmin.
+
 ### Đăng nhập lần đầu
 
 Mở panel trên LAN:
