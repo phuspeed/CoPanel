@@ -186,6 +186,10 @@ The installer will:
 - ✅ Set up Systemd service
 - ✅ Start all services
 
+### phpMyAdmin and the panel access gate
+
+When the panel's Nginx password gate is enabled in Settings, `/phpmyadmin` and `/phpmyadmin/` require the same gate credentials before phpMyAdmin asks for its own MySQL login. Disabling the gate removes this extra check from both the panel and phpMyAdmin.
+
 ### First login
 
 Open the panel on the LAN:

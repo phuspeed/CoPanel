@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from core import sysexec
+from . import phpmyadmin_gate
 from core.security_entrance import find_nginx_site
 
 logger = logging.getLogger(__name__)
@@ -315,7 +316,8 @@ def rewrite_nginx_text(content: str, socket: str, docroot: str) -> str:
                 raise ValueError("nginx config has nowhere to insert /phpmyadmin")
             insert_at = _line_start(updated, anchor.start())
             updated = updated[:insert_at] + location_block + "\n" + updated[insert_at:]
-    return updated
+    gate = phpmyadmin_gate.effective_panel_gate(updated, phpmyadmin_gate.default_saved_gate())
+    return phpmyadmin_gate.sync_phpmyadmin_gate(updated, gate)
 
 
 def find_docroot() -> Optional[str]:
@@ -539,28 +541,79 @@ def apply_nginx_site(
             "docroot": docroot,
             "path": str(path),
         }
-    _write_text(path, updated)
-    if not reload or not shutil.which("nginx"):
-        return {
-            "updated": True,
-            "reloaded": False,
-            "socket": socket,
-            "docroot": docroot,
-            "path": str(path),
-        }
-    test = sysexec.run(["nginx", "-t"], timeout=30, as_root=True)
-    if test.returncode != 0:
+    return _commit_nginx_site(path, original, updated, socket, docroot, reload=reload)
+
+
+def nginx_binary() -> str:
+    found = shutil.which("nginx")
+    if found:
+        return "nginx"
+    for candidate in ("/usr/sbin/nginx", "/usr/local/sbin/nginx", "/sbin/nginx"):
+        if os.path.isfile(candidate):
+            return candidate
+    return "nginx"
+
+
+def _commit_nginx_site(
+    path: Path,
+    original: str,
+    updated: str,
+    socket: str,
+    docroot: str,
+    *,
+    reload: bool = True,
+) -> dict:
+    reloading = False
+    try:
+        _write_text(path, updated)
+        test = sysexec.run([nginx_binary(), "-t"], timeout=30, as_root=True)
+        if test.returncode != 0:
+            raise RuntimeError(f"nginx -t failed: {sysexec.combined_output(test)}".strip())
+        if not reload:
+            return {
+                "updated": True,
+                "reloaded": False,
+                "socket": socket,
+                "docroot": docroot,
+                "path": str(path),
+            }
+        reloading = True
+        reloaded = sysexec.run(["systemctl", "reload", "nginx"], timeout=30, as_root=True)
+        if reloaded.returncode != 0:
+            raise RuntimeError(
+                f"nginx reload failed: {sysexec.combined_output(reloaded)}".strip()
+            )
+    except Exception:
         _write_text(path, original)
-        raise RuntimeError(f"nginx -t failed: {sysexec.combined_output(test)}".strip())
-    reloaded = sysexec.run(["systemctl", "reload", "nginx"], timeout=30, as_root=True)
+        if reloading:
+            try:
+                restored = sysexec.run([nginx_binary(), "-t"], timeout=30, as_root=True)
+                if restored.returncode == 0:
+                    sysexec.run(["systemctl", "reload", "nginx"], timeout=30, as_root=True)
+            except Exception as exc:
+                logger.warning("Could not reload restored nginx site: %s", exc)
+        raise
     return {
         "updated": True,
         "reloaded": reloaded.returncode == 0,
         "socket": socket,
         "docroot": docroot,
         "path": str(path),
-        "message": "" if reloaded.returncode == 0 else sysexec.combined_output(reloaded),
+        "message": "",
     }
+
+
+def repair_phpmyadmin_gate(site: Optional[Path] = None) -> Optional[dict]:
+    # Synchronize only phpMyAdmin gate auth, without rewriting other routes.
+    path = site if site is not None else find_nginx_site()
+    if path is None or not path.is_file():
+        return None
+    original = path.read_text(encoding="utf-8")
+    gate = phpmyadmin_gate.effective_panel_gate(original, phpmyadmin_gate.default_saved_gate())
+    updated = phpmyadmin_gate.sync_phpmyadmin_gate(original, gate)
+    if updated == original:
+        return None
+    return _commit_nginx_site(path, original, updated, "", "")
 
 
 def install_phpmyadmin() -> dict:
@@ -589,9 +642,17 @@ def maybe_repair_phpmyadmin() -> Optional[dict]:
         return None
     if os.environ.get("COPANEL_DISABLE_PMA_REPAIR", "").strip().lower() in {"1", "true", "yes"}:
         return None
+    # Protect existing locations first, even when phpMyAdmin is absent or
+    # PHP-FPM cannot start. This also repairs servers updated through the
+    # Package Manager module alone.
+    gate_result = None
+    try:
+        gate_result = repair_phpmyadmin_gate()
+    except Exception as exc:
+        logger.warning("phpMyAdmin gate repair failed: %s", exc)
     docroot = find_docroot()
     if not docroot:
-        return None
+        return gate_result
     site = find_nginx_site()
     if site is None or not site.is_file():
         return None

@@ -103,10 +103,14 @@ async def lifespan(app: FastAPI):
             from modules.panel_settings.logic import (
                 maybe_auto_repair_nginx_gate,
                 maybe_repair_events_sse_location,
+                maybe_repair_phpmyadmin_gate,
             )
 
-            maybe_auto_repair_nginx_gate()
-            maybe_repair_events_sse_location()
+            try:
+                maybe_auto_repair_nginx_gate()
+                maybe_repair_events_sse_location()
+            finally:
+                maybe_repair_phpmyadmin_gate()
         except Exception as exc:
             logger.warning("panel_settings startup hook: %s", exc)
         try:

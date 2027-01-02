@@ -6,6 +6,11 @@ All notable changes to CoPanel are documented in this file.
 
 ### English
 
+**Security: phpMyAdmin is protected by the panel access gate**
+
+- When the Nginx password gate is enabled, it now also protects phpMyAdmin, using the same login. Disabling the gate removes it from phpMyAdmin too. Existing servers repair their Nginx configuration at startup. The API, event stream and health check keep their existing exemptions. (`package_manager` **1.0.8**, `panel_settings` **1.1.7**)
+
+
 **CoPanel 1.1.30: fresher App Store modules behind Cloudflare**
 
 - **Cache headers.** Nginx now tells browsers and Cloudflare not to cache the panel's index page or App Store extension bundles. Existing servers receive the new headers when they upgrade, because the installer rewrites the panel's Nginx site. The reference configuration also gives `/extensions/` priority over the long-lived cache for static JavaScript.
@@ -258,6 +263,9 @@ All notable changes to CoPanel are documented in this file.
 - Project list status uses a single `docker ps` instead of N× `compose ps`.
 
 ### Tiếng Việt (tóm tắt)
+
+- Bảo mật phpMyAdmin: khi bật cổng mật khẩu Nginx, phpMyAdmin cũng dùng chung cổng và thông tin đăng nhập của panel. Tắt cổng sẽ gỡ lớp bảo vệ này khỏi phpMyAdmin. Máy chủ hiện có tự sửa cấu hình Nginx khi khởi động lại; API, luồng sự kiện và kiểm tra sức khỏe giữ nguyên. (package_manager 1.0.8, panel_settings 1.1.7)
+
 
 - CoPanel 1.1.30:
   - Header bộ nhớ đệm: Nginx yêu cầu trình duyệt và Cloudflare không lưu bộ nhớ đệm cho trang chính của panel và các gói giao diện của module App Store. Máy chủ hiện có nhận header mới khi nâng cấp, vì trình cài đặt ghi lại cấu hình Nginx của panel. Cấu hình tham khảo cũng ưu tiên `/extensions/` hơn quy tắc lưu JavaScript tĩnh trong thời gian dài.

@@ -1279,6 +1279,9 @@ def _inject_auth_exemptions(content: str) -> str:
 
 
 def _remove_nginx_gate_block(content: str) -> str:
+    from modules.package_manager.phpmyadmin_gate import sync_phpmyadmin_gate
+
+    content = sync_phpmyadmin_gate(content, None)
     content = _strip_all_nginx_gate_blocks(content)
     content = _strip_auth_exempt_markers(content)
     return _strip_server_context_auth_basic(content)
@@ -1288,7 +1291,10 @@ def _apply_nginx_gate(content: str, htpasswd_path: str) -> str:
     content = _remove_nginx_gate_block(content)
     content = _inject_nginx_gate_block(content, htpasswd_path)
     content = ensure_events_sse_location(content)
-    return _inject_auth_exemptions(content)
+    content = _inject_auth_exemptions(content)
+    from modules.package_manager.phpmyadmin_gate import sync_phpmyadmin_gate
+
+    return sync_phpmyadmin_gate(content, htpasswd_path)
 
 
 def _inject_nginx_gate_block(content: str, htpasswd_path: str) -> str:
@@ -1350,11 +1356,6 @@ def configure_nginx_gate(enabled: bool, username: Optional[str], password: Optio
         else:
             content = _remove_nginx_gate_block(original)
             _write_file_privileged(site, content)
-            if HTPASSWD_PATH.is_file():
-                try:
-                    HTPASSWD_PATH.unlink()
-                except OSError:
-                    pass
             gate["enabled"] = False
 
         test = _run_privileged(["nginx", "-t"], timeout=30)
@@ -1369,9 +1370,30 @@ def configure_nginx_gate(enabled: bool, username: Optional[str], password: Optio
             logger.warning("Failed to rollback nginx site after gate error: %s", rollback_exc)
         raise
 
-    _save_store(store)
     # Keep reload short so callers (especially install hooks) cannot hang forever.
-    reload = _run_privileged(["systemctl", "reload", "nginx"], timeout=30)
+    try:
+        reload = _run_privileged(["systemctl", "reload", "nginx"], timeout=30)
+        if reload.returncode != 0:
+            raise RuntimeError(
+                f"nginx reload failed: {(reload.stderr or reload.stdout or '').strip()}"
+            )
+    except Exception:
+        try:
+            _write_file_privileged(site, original)
+            restored = _run_privileged(["nginx", "-t"], timeout=30)
+            if restored.returncode == 0:
+                _run_privileged(["systemctl", "reload", "nginx"], timeout=30)
+        except Exception as rollback_exc:
+            logger.warning("Failed to rollback nginx site after gate reload error: %s", rollback_exc)
+        raise
+
+    # Keep the password file until the change is validated and reloaded.
+    if not enabled and HTPASSWD_PATH.is_file():
+        try:
+            HTPASSWD_PATH.unlink()
+        except OSError:
+            pass
+    _save_store(store)
     return {
         "enabled": enabled,
         "username": gate.get("username"),
@@ -1430,6 +1452,56 @@ def maybe_auto_repair_nginx_gate() -> Optional[Dict[str, Any]]:
         return result
     except Exception as exc:
         logger.warning("Nginx gate auto-repair failed (edit nginx manually or use Settings): %s", exc)
+        return None
+
+
+def maybe_repair_phpmyadmin_gate() -> Optional[Dict[str, Any]]:
+    """Startup / upgrade hook: live vhosts must gate phpMyAdmin like the panel."""
+    if IS_WINDOWS:
+        return None
+    site = _nginx_site_path()
+    if not site.is_file():
+        return None
+    try:
+        from modules.package_manager.phpmyadmin_gate import (
+            effective_panel_gate,
+            saved_gate,
+            sync_phpmyadmin_gate,
+        )
+
+        original = site.read_text(encoding="utf-8")
+        gate = effective_panel_gate(original, saved_gate(STORE_PATH, HTPASSWD_PATH))
+        updated = sync_phpmyadmin_gate(original, gate)
+    except Exception as exc:
+        logger.warning("Could not prepare phpMyAdmin gate repair: %s", exc)
+        return None
+    if updated == original:
+        return None
+
+    reloading = False
+    try:
+        _write_file_privileged(site, updated)
+        test = _run_privileged(["nginx", "-t"], timeout=30)
+        if test.returncode != 0:
+            raise RuntimeError((test.stderr or test.stdout or "").strip() or "nginx -t failed")
+        reloading = True
+        reload = _run_privileged(["systemctl", "reload", "nginx"], timeout=30)
+        if reload.returncode != 0:
+            raise RuntimeError(
+                (reload.stderr or reload.stdout or "").strip() or "nginx reload failed"
+            )
+        logger.info("Nginx phpMyAdmin gate synchronized with the panel access gate.")
+        return {"repaired": True, "reload_ok": True}
+    except Exception as exc:
+        logger.warning("Nginx phpMyAdmin gate repair failed: %s", exc)
+        try:
+            _write_file_privileged(site, original)
+            if reloading:
+                restored = _run_privileged(["nginx", "-t"], timeout=30)
+                if restored.returncode == 0:
+                    _run_privileged(["systemctl", "reload", "nginx"], timeout=30)
+        except Exception as rollback_exc:
+            logger.warning("Failed to rollback nginx site after phpMyAdmin gate error: %s", rollback_exc)
         return None
 
 

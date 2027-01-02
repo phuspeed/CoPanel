@@ -3630,6 +3630,15 @@ setup_nginx() {
     fi
     log_info "Nginx site file: ${NGINX_CONF}"
     
+    # Keep the previous site so a failed validation can restore it.
+    local previous_nginx=""
+    local had_previous_nginx=0
+    previous_nginx="$(mktemp)"
+    if [[ -f "$NGINX_CONF" ]]; then
+        cp -p "$NGINX_CONF" "$previous_nginx"
+        had_previous_nginx=1
+    fi
+
     # Create Nginx configuration
     cat > "$NGINX_CONF" << 'EOF'
 upstream copanel_backend {
@@ -3819,6 +3828,19 @@ EOF
     copanel_apply_phpmyadmin_nginx_paths "$NGINX_CONF"
     copanel_strip_nginx_ipv6_if_needed "$NGINX_CONF"
     copanel_entrance_cli apply-nginx "$NGINX_CONF"
+
+    # Reinstall/upgrade: put an enabled gate into the new template before
+    # Nginx starts serving it. A fresh install has no gate until enabled.
+    if ! prepare_nginx_gate_before_start "$NGINX_CONF"; then
+        if [[ "$had_previous_nginx" == 1 ]]; then
+            cp -p "$previous_nginx" "$NGINX_CONF"
+        else
+            rm -f "$NGINX_CONF"
+        fi
+        rm -f "$previous_nginx"
+        log_error "Could not restore the Nginx access gate; previous site restored."
+        exit 1
+    fi
     
     # Enable site (Debian layout only; conf.d is included by nginx.conf)
     # A dangling sites-enabled/copanel link was removed above; recreate it.
@@ -3836,12 +3858,34 @@ EOF
             log_error "Nginx failed to start"
             systemctl status nginx --no-pager || true
             journalctl -u nginx -n 40 --no-pager || true
+            if [[ "$had_previous_nginx" == 1 ]]; then
+                cp -p "$previous_nginx" "$NGINX_CONF"
+                if nginx -t >/dev/null 2>&1; then
+                    systemctl restart nginx || true
+                fi
+            else
+                rm -f "$NGINX_CONF"
+                if [[ -n "$NGINX_ENABLED" && -L "$NGINX_ENABLED" ]]; then
+                    rm -f "$NGINX_ENABLED"
+                fi
+            fi
+            rm -f "$previous_nginx"
             exit 1
         fi
         log_success "Nginx configured, enabled, and restarted"
+        rm -f "$previous_nginx"
     else
         log_error "Nginx configuration error"
-        nginx -t
+        nginx -t || true
+        if [[ "$had_previous_nginx" == 1 ]]; then
+            cp -p "$previous_nginx" "$NGINX_CONF"
+        else
+            rm -f "$NGINX_CONF"
+            if [[ -n "$NGINX_ENABLED" && -L "$NGINX_ENABLED" ]]; then
+                rm -f "$NGINX_ENABLED"
+            fi
+        fi
+        rm -f "$previous_nginx"
         exit 1
     fi
 
@@ -3870,6 +3914,67 @@ EOF
 # Restore nginx HTTP gate from panel_settings.json after template overwrite
 ###############################################################################
 
+###############################################################################
+# Write a previously enabled access gate into the installer template on disk.
+# No reload here: setup_nginx runs nginx -t before starting Nginx.
+###############################################################################
+
+prepare_nginx_gate_before_start() {
+    local conf="$1"
+    local settings_file="${CoPanel_HOME}/config/panel_settings.json"
+    local htpasswd_file="${CoPanel_HOME}/config/panel_access.htpasswd"
+    local py="${CoPanel_HOME}/venv/bin/python"
+
+    if [[ ! -f "$settings_file" ]] || [[ ! -f "$htpasswd_file" ]]; then
+        return 0
+    fi
+    if [[ ! -x "$py" ]]; then
+        py="$(command -v python3 || true)"
+    fi
+    if [[ -z "$py" ]]; then
+        log_error "Python is required to restore the Nginx access gate."
+        return 1
+    fi
+
+    "$py" - "$conf" "$settings_file" "$htpasswd_file" \
+        "${CoPanel_HOME}/backend/modules/package_manager/phpmyadmin_gate.py" <<'PY'
+import importlib.util
+import re
+import sys
+from pathlib import Path
+
+conf, settings, htpasswd, helper = (Path(arg) for arg in sys.argv[1:])
+original = conf.read_text(encoding="utf-8")
+
+if not helper.is_file():
+    raise RuntimeError("phpMyAdmin gate helper is missing")
+spec = importlib.util.spec_from_file_location("copanel_phpmyadmin_gate", helper)
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+
+gate = module.saved_gate(settings, htpasswd)
+if gate:
+    updated = original
+    if "# BEGIN COPANEL NGINX GATE" not in updated:
+        inner = (
+            "        # BEGIN COPANEL NGINX GATE\n"
+            '        auth_basic "CoPanel";\n'
+            f"        auth_basic_user_file {gate};\n"
+            "        # END COPANEL NGINX GATE\n"
+        )
+        updated, count = re.subn(
+            r"(?m)^([ \t]*location / \{\n)",
+            lambda m: m.group(1) + inner,
+            updated,
+        )
+        if not count:
+            raise RuntimeError("Could not find location / in nginx site config")
+    updated = module.sync_phpmyadmin_gate(updated, gate)
+    if updated != original:
+        conf.write_text(updated, encoding="utf-8")
+PY
+}
+
 restore_nginx_gate_from_settings() {
     local settings_file="${CoPanel_HOME}/config/panel_settings.json"
     local htpasswd_file="${CoPanel_HOME}/config/panel_access.htpasswd"
@@ -3889,13 +3994,20 @@ restore_nginx_gate_from_settings() {
     # bash misparses that as a syntax error near `||` (command substitution).
     out="$(
         cd "${CoPanel_HOME}/backend" && "$py" - <<'PY' 2>/dev/null
-from modules.panel_settings.logic import maybe_auto_repair_nginx_gate, nginx_gate_needs_auto_repair
+from modules.panel_settings.logic import (
+    maybe_auto_repair_nginx_gate,
+    maybe_repair_phpmyadmin_gate,
+    nginx_gate_needs_auto_repair,
+)
 
-if not nginx_gate_needs_auto_repair():
-    print("skip")
-else:
+status = "skip"
+if nginx_gate_needs_auto_repair():
     result = maybe_auto_repair_nginx_gate()
-    print("ok" if result else "fail")
+    status = "ok" if result else "fail"
+repaired = maybe_repair_phpmyadmin_gate()
+if repaired and status == "skip":
+    status = "ok"
+print(status)
 PY
     )" || true
 
