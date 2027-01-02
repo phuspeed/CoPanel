@@ -6,9 +6,12 @@ All notable changes to CoPanel are documented in this file.
 
 ### English
 
-**Security: phpMyAdmin is protected by the panel access gate**
+**CoPanel 1.1.31: phpMyAdmin protection, site restore and SSL fixes**
 
-- When the Nginx password gate is enabled, it now also protects phpMyAdmin, using the same login. Disabling the gate removes it from phpMyAdmin too. Existing servers repair their Nginx configuration at startup. The API, event stream and health check keep their existing exemptions. (`package_manager` **1.0.8**, `panel_settings` **1.1.7**)
+- **phpMyAdmin behind the panel access gate.** When the Nginx password gate is enabled, it now also protects phpMyAdmin, using the same login. Disabling the gate removes it from phpMyAdmin too. Existing servers repair their Nginx configuration at startup. The API, event stream and health check keep their existing exemptions. (`package_manager` **1.0.8**, `panel_settings` **1.1.7**)
+- **Site backup restore.** Administrators can import a downloaded site backup and restore it, including on another VPS, and optionally keep the backup's custom Nginx rules. WordPress sites deny PHP execution in uploads and block hidden files except `/.well-known`. (`web_manager` **1.4.1**)
+- **SSL certificates.** Issuing and renewing Let's Encrypt certificates includes all valid domains of the site's Nginx vhosts, skipping additional aliases without DNS. Each certificate is listed separately with its actual usage, and administrators can delete unused certificates. (`ssl_manager` **1.1.9**)
+- **ARM64 and frontend updates.** ARM64 servers can build frontends locally. On x86 CPUs without AVX, the App Store warns when a core module's interface update is skipped. (`appstore_manager` **1.0.42**)
 
 
 **CoPanel 1.1.30: fresher App Store modules behind Cloudflare**
@@ -264,7 +267,11 @@ All notable changes to CoPanel are documented in this file.
 
 ### Tiếng Việt (tóm tắt)
 
-- Bảo mật phpMyAdmin: khi bật cổng mật khẩu Nginx, phpMyAdmin cũng dùng chung cổng và thông tin đăng nhập của panel. Tắt cổng sẽ gỡ lớp bảo vệ này khỏi phpMyAdmin. Máy chủ hiện có tự sửa cấu hình Nginx khi khởi động lại; API, luồng sự kiện và kiểm tra sức khỏe giữ nguyên. (package_manager 1.0.8, panel_settings 1.1.7)
+- CoPanel 1.1.31:
+  - Bảo mật phpMyAdmin: khi bật cổng mật khẩu Nginx, phpMyAdmin cũng dùng chung cổng và thông tin đăng nhập của panel. Tắt cổng sẽ gỡ lớp bảo vệ này khỏi phpMyAdmin. Máy chủ hiện có tự sửa cấu hình Nginx khi khởi động lại; API, luồng sự kiện và kiểm tra sức khỏe giữ nguyên. (package_manager 1.0.8, panel_settings 1.1.7)
+  - Khôi phục website: quản trị viên có thể nhập bản sao lưu website đã tải về để khôi phục, kể cả trên VPS khác, và chọn giữ các quy tắc Nginx tùy chỉnh. WordPress chặn chạy PHP trong thư mục uploads và chặn các tệp ẩn, trừ `/.well-known`. (web_manager 1.4.1)
+  - Chứng chỉ SSL: khi cấp và gia hạn Let's Encrypt, chứng chỉ bao gồm tất cả tên miền hợp lệ của vhost Nginx, bỏ qua các tên miền phụ chưa có DNS. Mỗi chứng chỉ được liệt kê riêng theo trạng thái sử dụng thực tế, và quản trị viên có thể xóa chứng chỉ không còn dùng. (ssl_manager 1.1.9)
+  - ARM64 và cập nhật giao diện: máy chủ ARM64 có thể tự dựng giao diện. Trên CPU x86 không có AVX, App Store cảnh báo khi bỏ qua cập nhật giao diện của module lõi. (appstore_manager 1.0.42)
 
 
 - CoPanel 1.1.30:
